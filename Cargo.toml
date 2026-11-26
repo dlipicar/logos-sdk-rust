@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/logos-sdk", "tools/sdk-checks", "tests/abi-probe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# [G620] The MSRV: edition 2024's first release.
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+# [IMPL] Panics unwind so the SDK's catch can keep the failed state [G611].
+[profile.release]
+panic = "unwind"
+
+[profile.dev]
+panic = "unwind"
