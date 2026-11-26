@@ -1,0 +1,18 @@
+[package]
+name = "logos-sdk"
+description = "The runtime of the Rust SDK for Logos modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# [IMPL] No dependencies beyond `std` (stepSDK-plan §3.1): a new one goes to planning first.
+[dependencies]
+
+[features]
+# Failure injection for the SDK's own tests (the kit's `failArenaAllocation`).
+test-hooks = []
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "sdk-checks"
+description = "The R1 checks that need inputs from outside the crate: the C layout probe, core's oracle vectors and the differential run against the Nim kit's decoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+logos-sdk = { path = "../../crates/logos-sdk" }
+
+[lints]
+workspace = true
