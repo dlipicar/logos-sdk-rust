@@ -2,8 +2,8 @@
 //! the context against the SDK's own pins, which are the context of the common schema's
 //! description the SDK ships (`logos_sdk::COMMON_DESCRIPTION`).
 
-use crate::boot;
 use crate::model::{Context, Description};
+use crate::reader;
 use logos_sdk::cbor::{self, DecodeOptions, Value};
 
 /// The format this renderer reads.
@@ -24,7 +24,7 @@ fn read_unpinned(bytes: &[u8]) -> Result<Description, String> {
     let v = cbor::decode(bytes, &DecodeOptions::STRICT)
         .map_err(|e| format!("not Logos deterministic CBOR: {e}"))?;
     check_version(&v)?;
-    boot::read(&v)
+    reader::read(&v)
 }
 
 /// [G601] `format` and `version` before anything else: another version is refused by name.

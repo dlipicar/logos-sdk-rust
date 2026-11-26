@@ -15,10 +15,13 @@
 //! that reaches it through a re-export. `--check` writes nothing: it renders and compares with
 //! the files in DIR, and fails naming each one that differs.
 
-mod boot;
+#[rustfmt::skip]
+#[path = "generated/lcn_NS_description_types.rs"]
+mod format_types;
 mod model;
 mod names;
 mod read;
+mod reader;
 mod rust;
 
 use std::path::{Path, PathBuf};
