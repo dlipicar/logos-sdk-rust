@@ -1,0 +1,113 @@
+/* demo_probe.c: the C side of the demo layout probe, rendered by logos-sdk-gen.
+   It prints each size, alignment, offset and case value of demo_types.h. Do not edit. */
+#include <stdalign.h>
+#include <stddef.h>
+#include <stdio.h>
+
+#include "demo_types.h"
+
+int main(void) {
+    printf("typedef %s %zu %zu\n", "logos_tstr_size_1_8_t", sizeof(logos_tstr_size_1_8_t), alignof(logos_tstr_size_1_8_t));
+    printf("typedef %s %zu %zu\n", "logos_demo_Counter_t", sizeof(logos_demo_Counter_t), alignof(logos_demo_Counter_t));
+    printf("struct %s %zu %zu\n", "logos_demo_Entry_AR_Dir_t", sizeof(logos_demo_Entry_AR_Dir_t), alignof(logos_demo_Entry_AR_Dir_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_AR_Dir_t", "entries", offsetof(logos_demo_Entry_AR_Dir_t, entries), sizeof(((logos_demo_Entry_AR_Dir_t *)0)->entries));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_AR_Dir_t", "entries_count", offsetof(logos_demo_Entry_AR_Dir_t, entries_count), sizeof(((logos_demo_Entry_AR_Dir_t *)0)->entries_count));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_AR_Dir_t", "kind", offsetof(logos_demo_Entry_AR_Dir_t, kind), sizeof(((logos_demo_Entry_AR_Dir_t *)0)->kind));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_AR_Dir_t", "path", offsetof(logos_demo_Entry_AR_Dir_t, path), sizeof(((logos_demo_Entry_AR_Dir_t *)0)->path));
+    printf("struct %s %zu %zu\n", "logos_demo_Entry_AR_File_t", sizeof(logos_demo_Entry_AR_File_t), alignof(logos_demo_Entry_AR_File_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_AR_File_t", "kind", offsetof(logos_demo_Entry_AR_File_t, kind), sizeof(((logos_demo_Entry_AR_File_t *)0)->kind));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_AR_File_t", "path", offsetof(logos_demo_Entry_AR_File_t, path), sizeof(((logos_demo_Entry_AR_File_t *)0)->path));
+    printf("struct %s %zu %zu\n", "logos_demo_K_E_LI_t", sizeof(logos_demo_K_E_LI_t), alignof(logos_demo_K_E_LI_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_E_LI_t", "data", offsetof(logos_demo_K_E_LI_t, data), sizeof(((logos_demo_K_E_LI_t *)0)->data));
+    printf("struct %s %zu %zu\n", "logos_demo_K_F_LI_t", sizeof(logos_demo_K_F_LI_t), alignof(logos_demo_K_F_LI_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_F_LI_t", "item_0", offsetof(logos_demo_K_F_LI_t, item_0), sizeof(((logos_demo_K_F_LI_t *)0)->item_0));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_F_LI_t", "item_1", offsetof(logos_demo_K_F_LI_t, item_1), sizeof(((logos_demo_K_F_LI_t *)0)->item_1));
+    printf("struct %s %zu %zu\n", "logos_demo_K_G_AR_Tuple1_t", sizeof(logos_demo_K_G_AR_Tuple1_t), alignof(logos_demo_K_G_AR_Tuple1_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_G_AR_Tuple1_t", "item_0", offsetof(logos_demo_K_G_AR_Tuple1_t, item_0), sizeof(((logos_demo_K_G_AR_Tuple1_t *)0)->item_0));
+    printf("struct %s %zu %zu\n", "logos_demo_K_G_AR_Tuple2_t", sizeof(logos_demo_K_G_AR_Tuple2_t), alignof(logos_demo_K_G_AR_Tuple2_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_G_AR_Tuple2_t", "item_0", offsetof(logos_demo_K_G_AR_Tuple2_t, item_0), sizeof(((logos_demo_K_G_AR_Tuple2_t *)0)->item_0));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_G_AR_Tuple2_t", "item_1", offsetof(logos_demo_K_G_AR_Tuple2_t, item_1), sizeof(((logos_demo_K_G_AR_Tuple2_t *)0)->item_1));
+    printf("struct %s %zu %zu\n", "logos_demo_K_H_TU1_t", sizeof(logos_demo_K_H_TU1_t), alignof(logos_demo_K_H_TU1_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_H_TU1_t", "data", offsetof(logos_demo_K_H_TU1_t, data), sizeof(((logos_demo_K_H_TU1_t *)0)->data));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_H_TU1_t", "len", offsetof(logos_demo_K_H_TU1_t, len), sizeof(((logos_demo_K_H_TU1_t *)0)->len));
+    printf("typedef %s %zu %zu\n", "logos_demo_Leaf_t", sizeof(logos_demo_Leaf_t), alignof(logos_demo_Leaf_t));
+    printf("struct %s %zu %zu\n", "logos_demo_Names_t", sizeof(logos_demo_Names_t), alignof(logos_demo_Names_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Names_t", "items", offsetof(logos_demo_Names_t, items), sizeof(((logos_demo_Names_t *)0)->items));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Names_t", "count", offsetof(logos_demo_Names_t, count), sizeof(((logos_demo_Names_t *)0)->count));
+    printf("struct %s %zu %zu\n", "logos_demo_Pair_t", sizeof(logos_demo_Pair_t), alignof(logos_demo_Pair_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Pair_t", "item_0", offsetof(logos_demo_Pair_t, item_0), sizeof(((logos_demo_Pair_t *)0)->item_0));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Pair_t", "item_1", offsetof(logos_demo_Pair_t, item_1), sizeof(((logos_demo_Pair_t *)0)->item_1));
+    printf("typedef %s %zu %zu\n", "logos_demo_Record_Sub_Inner_KIND_t", sizeof(logos_demo_Record_Sub_Inner_KIND_t), alignof(logos_demo_Record_Sub_Inner_KIND_t));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Record_Sub_Inner_CASE_Tstr", (unsigned)(LOGOS_ARM_demo_Record_Sub_Inner_CASE_Tstr));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Record_Sub_Inner_CASE_Uint64", (unsigned)(LOGOS_ARM_demo_Record_Sub_Inner_CASE_Uint64));
+    printf("struct %s %zu %zu\n", "logos_demo_Record_Sub_Inner_t", sizeof(logos_demo_Record_Sub_Inner_t), alignof(logos_demo_Record_Sub_Inner_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Record_Sub_Inner_t", "kind", offsetof(logos_demo_Record_Sub_Inner_t, kind), sizeof(((logos_demo_Record_Sub_Inner_t *)0)->kind));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Record_Sub_Inner_t", "value", offsetof(logos_demo_Record_Sub_Inner_t, value), sizeof(((logos_demo_Record_Sub_Inner_t *)0)->value));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Record_Sub_Inner_t", "arm_Tstr", offsetof(logos_demo_Record_Sub_Inner_t, value.arm_Tstr), sizeof(((logos_demo_Record_Sub_Inner_t *)0)->value.arm_Tstr));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Record_Sub_Inner_t", "arm_Uint64", offsetof(logos_demo_Record_Sub_Inner_t, value.arm_Uint64), sizeof(((logos_demo_Record_Sub_Inner_t *)0)->value.arm_Uint64));
+    printf("struct %s %zu %zu\n", "logos_demo_V_t", sizeof(logos_demo_V_t), alignof(logos_demo_V_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_V_t", "x", offsetof(logos_demo_V_t, x), sizeof(((logos_demo_V_t *)0)->x));
+    printf("typedef %s %zu %zu\n", "logos_demo_Value_KIND_t", sizeof(logos_demo_Value_KIND_t), alignof(logos_demo_Value_KIND_t));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Value_CASE_Bool", (unsigned)(LOGOS_ARM_demo_Value_CASE_Bool));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Value_CASE_Tstr", (unsigned)(LOGOS_ARM_demo_Value_CASE_Tstr));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Value_CASE_Uint64", (unsigned)(LOGOS_ARM_demo_Value_CASE_Uint64));
+    printf("struct %s %zu %zu\n", "logos_demo_Value_t", sizeof(logos_demo_Value_t), alignof(logos_demo_Value_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Value_t", "kind", offsetof(logos_demo_Value_t, kind), sizeof(((logos_demo_Value_t *)0)->kind));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Value_t", "value", offsetof(logos_demo_Value_t, value), sizeof(((logos_demo_Value_t *)0)->value));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Value_t", "arm_Bool", offsetof(logos_demo_Value_t, value.arm_Bool), sizeof(((logos_demo_Value_t *)0)->value.arm_Bool));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Value_t", "arm_Tstr", offsetof(logos_demo_Value_t, value.arm_Tstr), sizeof(((logos_demo_Value_t *)0)->value.arm_Tstr));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Value_t", "arm_Uint64", offsetof(logos_demo_Value_t, value.arm_Uint64), sizeof(((logos_demo_Value_t *)0)->value.arm_Uint64));
+    printf("typedef %s %zu %zu\n", "logos_demo_Entry_KIND_t", sizeof(logos_demo_Entry_KIND_t), alignof(logos_demo_Entry_KIND_t));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Entry_CASE_Dir", (unsigned)(LOGOS_ARM_demo_Entry_CASE_Dir));
+    printf("case %s %u\n", "LOGOS_ARM_demo_Entry_CASE_File", (unsigned)(LOGOS_ARM_demo_Entry_CASE_File));
+    printf("struct %s %zu %zu\n", "logos_demo_Entry_t", sizeof(logos_demo_Entry_t), alignof(logos_demo_Entry_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_t", "kind", offsetof(logos_demo_Entry_t, kind), sizeof(((logos_demo_Entry_t *)0)->kind));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Entry_t", "value", offsetof(logos_demo_Entry_t, value), sizeof(((logos_demo_Entry_t *)0)->value));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Entry_t", "arm_Dir", offsetof(logos_demo_Entry_t, value.arm_Dir), sizeof(((logos_demo_Entry_t *)0)->value.arm_Dir));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_Entry_t", "arm_File", offsetof(logos_demo_Entry_t, value.arm_File), sizeof(((logos_demo_Entry_t *)0)->value.arm_File));
+    printf("typedef %s %zu %zu\n", "logos_demo_K_G_KIND_t", sizeof(logos_demo_K_G_KIND_t), alignof(logos_demo_K_G_KIND_t));
+    printf("case %s %u\n", "LOGOS_ARM_demo_K_G_CASE_Tuple1", (unsigned)(LOGOS_ARM_demo_K_G_CASE_Tuple1));
+    printf("case %s %u\n", "LOGOS_ARM_demo_K_G_CASE_Tuple2", (unsigned)(LOGOS_ARM_demo_K_G_CASE_Tuple2));
+    printf("case %s %u\n", "LOGOS_ARM_demo_K_G_CASE_demo_V", (unsigned)(LOGOS_ARM_demo_K_G_CASE_demo_V));
+    printf("struct %s %zu %zu\n", "logos_demo_K_G_t", sizeof(logos_demo_K_G_t), alignof(logos_demo_K_G_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_G_t", "kind", offsetof(logos_demo_K_G_t, kind), sizeof(((logos_demo_K_G_t *)0)->kind));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_G_t", "value", offsetof(logos_demo_K_G_t, value), sizeof(((logos_demo_K_G_t *)0)->value));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_K_G_t", "arm_Tuple1", offsetof(logos_demo_K_G_t, value.arm_Tuple1), sizeof(((logos_demo_K_G_t *)0)->value.arm_Tuple1));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_K_G_t", "arm_Tuple2", offsetof(logos_demo_K_G_t, value.arm_Tuple2), sizeof(((logos_demo_K_G_t *)0)->value.arm_Tuple2));
+    printf("member %s.value.%s %zu %zu\n", "logos_demo_K_G_t", "arm_demo_V", offsetof(logos_demo_K_G_t, value.arm_demo_V), sizeof(((logos_demo_K_G_t *)0)->value.arm_demo_V));
+    printf("struct %s %zu %zu\n", "logos_demo_Record_Sub_t", sizeof(logos_demo_Record_Sub_t), alignof(logos_demo_Record_Sub_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Record_Sub_t", "inner", offsetof(logos_demo_Record_Sub_t, inner), sizeof(((logos_demo_Record_Sub_t *)0)->inner));
+    printf("struct %s %zu %zu\n", "logos_demo_Tree_t", sizeof(logos_demo_Tree_t), alignof(logos_demo_Tree_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "kids", offsetof(logos_demo_Tree_t, kids), sizeof(((logos_demo_Tree_t *)0)->kids));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "kids_count", offsetof(logos_demo_Tree_t, kids_count), sizeof(((logos_demo_Tree_t *)0)->kids_count));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "has_left", offsetof(logos_demo_Tree_t, has_left), sizeof(((logos_demo_Tree_t *)0)->has_left));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "left", offsetof(logos_demo_Tree_t, left), sizeof(((logos_demo_Tree_t *)0)->left));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "tag", offsetof(logos_demo_Tree_t, tag), sizeof(((logos_demo_Tree_t *)0)->tag));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "has_twin", offsetof(logos_demo_Tree_t, has_twin), sizeof(((logos_demo_Tree_t *)0)->has_twin));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Tree_t", "twin", offsetof(logos_demo_Tree_t, twin), sizeof(((logos_demo_Tree_t *)0)->twin));
+    printf("struct %s %zu %zu\n", "logos_demo_K_t", sizeof(logos_demo_K_t), alignof(logos_demo_K_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "a", offsetof(logos_demo_K_t, a), sizeof(((logos_demo_K_t *)0)->a));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "b", offsetof(logos_demo_K_t, b), sizeof(((logos_demo_K_t *)0)->b));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "c", offsetof(logos_demo_K_t, c), sizeof(((logos_demo_K_t *)0)->c));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "d", offsetof(logos_demo_K_t, d), sizeof(((logos_demo_K_t *)0)->d));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "e", offsetof(logos_demo_K_t, e), sizeof(((logos_demo_K_t *)0)->e));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "e_count", offsetof(logos_demo_K_t, e_count), sizeof(((logos_demo_K_t *)0)->e_count));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "f", offsetof(logos_demo_K_t, f), sizeof(((logos_demo_K_t *)0)->f));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "f_count", offsetof(logos_demo_K_t, f_count), sizeof(((logos_demo_K_t *)0)->f_count));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "g", offsetof(logos_demo_K_t, g), sizeof(((logos_demo_K_t *)0)->g));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "has_h", offsetof(logos_demo_K_t, has_h), sizeof(((logos_demo_K_t *)0)->has_h));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "h_0", offsetof(logos_demo_K_t, h_0), sizeof(((logos_demo_K_t *)0)->h_0));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "h_1", offsetof(logos_demo_K_t, h_1), sizeof(((logos_demo_K_t *)0)->h_1));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "i", offsetof(logos_demo_K_t, i), sizeof(((logos_demo_K_t *)0)->i));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "j", offsetof(logos_demo_K_t, j), sizeof(((logos_demo_K_t *)0)->j));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "l", offsetof(logos_demo_K_t, l), sizeof(((logos_demo_K_t *)0)->l));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "m", offsetof(logos_demo_K_t, m), sizeof(((logos_demo_K_t *)0)->m));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "n", offsetof(logos_demo_K_t, n), sizeof(((logos_demo_K_t *)0)->n));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "o", offsetof(logos_demo_K_t, o), sizeof(((logos_demo_K_t *)0)->o));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "p", offsetof(logos_demo_K_t, p), sizeof(((logos_demo_K_t *)0)->p));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "q", offsetof(logos_demo_K_t, q), sizeof(((logos_demo_K_t *)0)->q));
+    printf("member %s.%s %zu %zu\n", "logos_demo_K_t", "type", offsetof(logos_demo_K_t, type), sizeof(((logos_demo_K_t *)0)->type));
+    printf("struct %s %zu %zu\n", "logos_demo_Record_t", sizeof(logos_demo_Record_t), alignof(logos_demo_Record_t));
+    printf("member %s.%s %zu %zu\n", "logos_demo_Record_t", "sub", offsetof(logos_demo_Record_t, sub), sizeof(((logos_demo_Record_t *)0)->sub));
+    return 0;
+}

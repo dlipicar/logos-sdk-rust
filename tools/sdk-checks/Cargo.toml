@@ -1,6 +1,6 @@
 [package]
 name = "sdk-checks"
-description = "The R1 checks that need inputs from outside the crate: the C layout probe, core's oracle vectors and the differential run against the Nim kit's decoder"
+description = "The checks that need inputs from outside the crates: the C layout probes, core's oracle vectors, and the differential runs against the Nim kit's decoder and validator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+goldens = { path = "../../tests/goldens" }
 logos-sdk = { path = "../../crates/logos-sdk" }
 
 [lints]

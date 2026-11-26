@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/logos-sdk", "tools/sdk-checks", "tests/abi-probe"]
+members = [
+    "crates/logos-sdk",
+    "crates/logos-sdk-gen",
+    "tools/sdk-checks",
+    "tests/abi-probe",
+    "tests/goldens",
+    "tests/goldens-2021",
+    "tests/sdk-reexport",
+    "tests/sdk-path",
+]
 
 [workspace.package]
 version = "0.1.0"

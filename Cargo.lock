@@ -10,11 +10,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "goldens"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "goldens-2021"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
 name = "logos-sdk"
 version = "0.1.0"
 
 [[package]]
+name = "logos-sdk-gen"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
 name = "sdk-checks"
+version = "0.1.0"
+dependencies = [
+ "goldens",
+ "logos-sdk",
+]
+
+[[package]]
+name = "sdk-path"
+version = "0.1.0"
+dependencies = [
+ "sdk-reexport",
+]
+
+[[package]]
+name = "sdk-reexport"
 version = "0.1.0"
 dependencies = [
  "logos-sdk",

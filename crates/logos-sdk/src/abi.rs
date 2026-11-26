@@ -631,3 +631,83 @@ pub struct LogosRouteVtable {
         ) -> LogosResult,
     >,
 }
+
+/// The C names of `logos_types.h`, as aliases of the types above: what a rendered contract's C
+/// mirror names for a type it does not declare itself (stepSDK-plan §6.4). The rendered common
+/// schema has its own mirror of the common types, checked against the same header; these are
+/// the ones the runtime uses.
+#[allow(non_camel_case_types)]
+pub mod c {
+    /// `logos_error_code_t`.
+    pub type logos_error_code_t = super::LogosErrorCode;
+    /// `logos_bstr_size_0_t`.
+    pub type logos_bstr_size_0_t = super::LogosBstrSize0;
+    /// `logos_tuple_size_0_t`.
+    pub type logos_tuple_size_0_t = super::LogosTupleSize0;
+    /// `logos_bstr_size_1_4096_t`.
+    pub type logos_bstr_size_1_4096_t = super::LogosBstrSize1_4096;
+    /// `logos_error_detail_t`.
+    pub type logos_error_detail_t = super::LogosErrorDetail;
+    /// `logos_invalid_params_reason_kind_t`.
+    pub type logos_invalid_params_reason_kind_t = super::LogosInvalidParamsReasonKind;
+    /// `logos_invalid_params_reason_t`.
+    pub type logos_invalid_params_reason_t = super::LogosInvalidParamsReason;
+    /// `logos_invalid_params_path_segment_kind_t`.
+    pub type logos_invalid_params_path_segment_kind_t = super::LogosInvalidParamsPathSegmentKind;
+    /// `logos_invalid_params_path_segment_t`.
+    pub type logos_invalid_params_path_segment_t = super::LogosInvalidParamsPathSegment;
+    /// `logos_invalid_params_detail_t`.
+    pub type logos_invalid_params_detail_t = super::LogosInvalidParamsDetail;
+    /// `logos_schema_commitment_t`.
+    pub type logos_schema_commitment_t = super::LogosSchemaCommitment;
+    /// `logos_result_t`.
+    pub type logos_result_t = super::LogosResult;
+    /// `logos_response_owner_t`.
+    pub type logos_response_owner_t = super::LogosResponseOwner;
+    /// `logos_utf8_view_t`.
+    pub type logos_utf8_view_t = super::LogosUtf8View;
+    /// `logos_caller_view_t`.
+    pub type logos_caller_view_t = super::LogosCallerView;
+    /// `logos_module_context_t`.
+    pub type logos_module_context_t = super::LogosModuleContext;
+    /// `logos_invocation_context_t`.
+    pub type logos_invocation_context_t = super::LogosInvocationContext;
+    /// `logos_invocation_context_vtable_t`.
+    pub type logos_invocation_context_vtable_t = super::LogosInvocationContextVtable;
+    /// `logos_invocation_access_t`.
+    pub type logos_invocation_access_t = super::LogosInvocationAccess;
+    /// `logos_async_complete_fn`.
+    pub type logos_async_complete_fn = super::LogosAsyncCompleteFn;
+    /// `logos_async_options_t`.
+    pub type logos_async_options_t = super::LogosAsyncOptions;
+    /// `logos_async_callbacks_t`.
+    pub type logos_async_callbacks_t = super::LogosAsyncCallbacks;
+    /// `logos_async_call_t`.
+    pub type logos_async_call_t = super::LogosAsyncCall;
+    /// `logos_async_call_vtable_t`.
+    pub type logos_async_call_vtable_t = super::LogosAsyncCallVtable;
+    /// `logos_provider_invocation_t`.
+    pub type logos_provider_invocation_t = super::LogosProviderInvocation;
+    /// `logos_async_provider_api_t`.
+    pub type logos_async_provider_api_t = super::LogosAsyncProviderApi;
+    /// `logos_publish_fn`.
+    pub type logos_publish_fn = super::LogosPublishFn;
+    /// `logos_module_init_input_t`.
+    pub type logos_module_init_input_t = super::LogosModuleInitInput;
+    /// `logos_subscription_id_t`.
+    pub type logos_subscription_id_t = super::LogosSubscriptionId;
+    /// `logos_event_handler_t`.
+    pub type logos_event_handler_t = super::LogosEventHandler;
+    /// `logos_route_end_handler_t`.
+    pub type logos_route_end_handler_t = super::LogosRouteEndHandler;
+    /// `logos_subscription_end_handler_t`.
+    pub type logos_subscription_end_handler_t = super::LogosSubscriptionEndHandler;
+    /// `logos_runtime_control_binding_t`.
+    pub type logos_runtime_control_binding_t = super::LogosRuntimeControlBinding;
+    /// `logos_route_handle_t`.
+    pub type logos_route_handle_t = super::LogosRouteHandle;
+    /// `logos_runtime_control_vtable_t`.
+    pub type logos_runtime_control_vtable_t = super::LogosRuntimeControlVtable;
+    /// `logos_route_vtable_t`.
+    pub type logos_route_vtable_t = super::LogosRouteVtable;
+}

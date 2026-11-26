@@ -1,0 +1,15 @@
+[package]
+name = "goldens-2021"
+description = "The renderer's goldens compiled in edition 2021 (G603)"
+version.workspace = true
+# [G603] The output is clean in edition 2021 too.
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+logos-sdk = { path = "../../crates/logos-sdk" }
+
+[lints]
+workspace = true
