@@ -302,6 +302,8 @@
             version:
             let
               darwin = pkgs.stdenv.hostPlatform.isDarwin;
+              # On macOS, the stdenv's cctools `nm`: GNU nm counts a Mach-O private external
+              # (a symbol the export list hid) as global, so it would list every hidden symbol.
               symbols =
                 f:
                 if darwin then
@@ -316,7 +318,9 @@
                   "-Wl,--version-script=$g/${b}/${b}.map";
               undefined = if darwin then "-Wl,-u,_" else "-Wl,-u,";
             in
-            pkgs.runCommandCC "logos-sdk-rust-exports-${version}" { nativeBuildInputs = [ pkgs.binutils ]; } (
+            pkgs.runCommandCC "logos-sdk-rust-exports-${version}" {
+              nativeBuildInputs = lib.optional (!darwin) pkgs.binutils;
+            } (
               ''
                 lib=${built.${version}}/lib
                 g=${./tests/goldens/rendered}
