@@ -1,4 +1,5 @@
-//! `sdk-checks`: R1's checks that need inputs from outside the crate (stepSDK-plan §6.4).
+//! `sdk-checks`: the checks that need inputs from outside the crates (stepSDK-plan §6.4): R1's,
+//! and R2's on the goldens.
 //!
 //! ```text
 //! sdk-checks layout-c                      the C layout probe, to stdout
@@ -8,12 +9,17 @@
 //! sdk-checks diff-gen DECODE.json SEED N   the differential run's inputs (scale N), to stdout
 //! sdk-checks diff-run INPUTS               our verdicts, to stdout
 //! sdk-checks diff-compare INPUTS OURS KITS the comparison and its report
+//! sdk-checks layout-of STEM                a golden's figures, in its C probe's format
+//! sdk-checks val-gen DESCDIR SEED N        the validator differential's inputs, to stdout
+//! sdk-checks val-run INPUTS                our verdicts, to stdout; fails on a round trip
+//! sdk-checks val-compare INPUTS OURS KITS  the comparison and its report
 //! ```
 
 mod differential;
 mod json;
 mod layout;
 mod oracle;
+mod validators;
 
 use std::process::ExitCode;
 
@@ -57,6 +63,20 @@ fn main() -> ExitCode {
         })(),
         ["diff-run", inputs] => differential::run(inputs).map(|()| true),
         ["diff-compare", inputs, ours, kits] => differential::compare(inputs, ours, kits),
+        ["layout-of", stem] => goldens::golden(stem)
+            .map(|(layout, _)| {
+                print!("{}", layout());
+                true
+            })
+            .ok_or_else(|| format!("no golden {stem}")),
+        ["val-gen", descdir, seed, per] => (|| {
+            let seed = seed.parse::<u64>().map_err(|e| e.to_string())?;
+            let per = per.parse::<u64>().map_err(|e| e.to_string())?;
+            print!("{}", validators::generate(descdir, seed, per)?);
+            Ok(true)
+        })(),
+        ["val-run", inputs] => validators::run(inputs),
+        ["val-compare", inputs, ours, kits] => validators::compare(inputs, ours, kits),
         _ => Err("usage: see the header of tools/sdk-checks/src/main.rs".into()),
     };
     match result {

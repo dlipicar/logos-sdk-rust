@@ -7,18 +7,21 @@ Licensed under either of MIT (`LICENSE-MIT`) or Apache 2.0 (`LICENSE-APACHE-v2`)
 
 ## Status
 
-R1 of `tier5-plans/stepSDK-plan.md` §7.1: the runtime pieces a rendered module will stand on. No
-renderer yet (R2) and no provider or consumer surface (R3 to R5). What R1 covers, and what each
-check shows, is in [`docs/R1.md`](docs/R1.md).
+R1 and R2 of `tier5-plans/stepSDK-plan.md` §7.1: the runtime pieces a rendered module stands on,
+and `logos-sdk-gen`, the renderer from a binding description to Rust types, codec, validators and
+export lists. No provider or consumer surface yet (R3 to R5). What each covers, and what each
+check shows, is in [`docs/R1.md`](docs/R1.md) and [`docs/R2.md`](docs/R2.md).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/logos-sdk` | the SDK's runtime: `abi` (the `logos_types.h` mirror), `cbor`, `failure`, `diag`, `alloc`, `arena`, `wipe`, `panic`. No dependency beyond `std` |
-| `tools/sdk-checks` | the checks that need inputs from outside the crate: the C layout probe, core's oracle vectors, the differential run |
+| `crates/logos-sdk` | the SDK's runtime: `abi` (the `logos_types.h` mirror), `cbor`, `failure`, `diag`, `alloc`, `arena`, `wipe`, `panic`; what rendered code stands on: `schema` (the validator), `typed` (the codec traits, bounded strings), `common` (the common types, rendered). No dependency beyond `std` |
+| `crates/logos-sdk-gen` | the renderer, with its generated description reader |
+| `tests/goldens`, `tests/goldens-2021`, `tests/sdk-path`, `tests/sdk-reexport` | the renderer's output for every packaged description, compiled in both editions and under `--sdk-path` |
+| `tools/sdk-checks` | the checks that need inputs from outside the crates: the C layout probes, core's oracle vectors, the decoder and validator differential runs |
 | `tests/abi-probe`, `tests/c/abi_host.c` | a test library with C entries over the runtime, and the C host that drives it through core's header |
-| `nix/cbor_verdicts.nim` | the Nim kit's side of the differential run, built inside core's own `lcn-gen` derivation |
+| `nix/cbor_verdicts.nim`, `nix/desc_tools.nim` | the Nim kit's side of the differential runs and the contract headers, built inside core's own `lcn-gen` derivation |
 
 ## Building and checking
 
@@ -30,5 +33,11 @@ nix flake check
 ```
 
 Each check is also an attribute, for example `nix build '.#checks.x86_64-linux."test-1.85.0"'`.
-Core comes in as `logos-core-nim` at `ce16e2e`; on another machine pass its clone with
-`--override-input logos-core-nim 'git+file:///path/to/logos-core-nim?rev=ce16e2ea3fd00ee6349c8d2b48aaceaf64d52ff2'`.
+Core comes in as `logos-core-nim` at SDK-1's `159ee44`; on another machine pass its clone with
+`--override-input logos-core-nim 'git+file:///path/to/logos-core-nim?rev=159ee4446c915bfdc34c2f9f39e761c2a8fd6c77'`.
+
+To render a description:
+
+```bash
+nix run .#logos-sdk-gen -- render --out src/generated path/to/module.lcnbd
+```

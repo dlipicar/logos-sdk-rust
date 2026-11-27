@@ -11,7 +11,14 @@
 //! - [`wipe`]: erasure of marked payloads and [`Sensitive`](wipe::Sensitive);
 //! - [`panic`]: the panic policy's catch and the failed state it keeps [G611].
 //!
-//! The renderer (R2), the provider (R3, R4) and the consumer (R5) come later.
+//! Step R2 adds what the renderer's output stands on:
+//!
+//! - [`schema`]: the static schema graph a rendered description holds, and its validator;
+//! - [`typed`]: the traits rendered types implement, and the constrained strings;
+//! - [`common`]: the common schema's types, rendered from `logos_common.lcnbd`;
+//! - [`module`]: what a rendered module file's exported symbols forward to.
+//!
+//! The provider (R3, R4) and the consumer (R5) come later.
 //!
 //! The SDK depends on nothing but `std` [IMPL]. Its own code needs `unsafe` at the ABI; a
 //! module's code does not (G621).
@@ -22,5 +29,19 @@ pub mod arena;
 pub mod cbor;
 pub mod diag;
 pub mod failure;
+pub mod module;
 pub mod panic;
+pub mod schema;
+pub mod typed;
 pub mod wipe;
+
+/// [SPEC COMMITMENT §9] The common schema's types, rendered from [`COMMON_DESCRIPTION`] by
+/// `logos-sdk-gen render --sdk-path crate`; the checks re-render it and compare bytes.
+#[rustfmt::skip]
+#[path = "generated/logos_types.rs"]
+pub mod common;
+
+/// The common schema's description, `logos_common.lcnbd`, as `lcn-gen describe --common` writes
+/// it at the core revision the SDK pins; a check compares it with core's. Its context is the
+/// SDK's pins: the renderer reads a description only under them.
+pub static COMMON_DESCRIPTION: &[u8] = include_bytes!("generated/logos_common.lcnbd");

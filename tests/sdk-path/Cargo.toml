@@ -1,0 +1,16 @@
+[package]
+name = "sdk-path"
+description = "Output rendered with --sdk-path, in a crate that reaches the SDK only through a re-export (G603)"
+version.workspace = true
+# [G603] Edition 2021, as the RLN adapter's crate is.
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No `logos-sdk` here: the rendered code can name the SDK only by `--sdk-path`.
+[dependencies]
+sdk-reexport = { path = "../sdk-reexport" }
+
+[lints]
+workspace = true

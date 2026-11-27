@@ -1,0 +1,8 @@
+/* quiet_module.map: rendered by logos-sdk-gen. Do not edit. */
+{
+  global:
+    logos_quiet_module_MODULE_name;
+    logos_quiet_module_MODULE_init;
+    logos_quiet_module_MODULE_destroy;
+  local: *;
+};
