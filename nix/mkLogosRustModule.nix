@@ -53,7 +53,7 @@ let
     nativeBuildInputs = [
       toolchain
       pkgs.python3
-    ] ++ lib.optional isLinux pkgs.binutils;
+    ] ++ (if isLinux then [ pkgs.binutils ] else [ pkgs.darwin.cctools ]);
 
     buildPhase = ''
       runHook preBuild

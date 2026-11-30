@@ -560,10 +560,15 @@
               cp report.txt $out/
             '';
 
-          logosModuleCheck = pkgs.writeScriptBin "logos-module-check" ''
-            #!${pkgs.python3}/bin/python3
-            ${builtins.readFile ./tools/logos-module-check.py}
-          '';
+          logosModuleCheck = pkgs.writeShellApplication {
+            name = "logos-module-check";
+            runtimeInputs = [
+              pkgs.python3
+            ] ++ (if pkgs.stdenv.hostPlatform.isDarwin then [ pkgs.darwin.cctools ] else [ pkgs.binutils ]);
+            text = ''
+              exec python3 ${./tools/logos-module-check.py} "$@"
+            '';
+          };
 
           logosRustLint = pkgs.writeScriptBin "logos-rust-lint" ''
             #!${pkgs.python3}/bin/python3
@@ -596,7 +601,7 @@
               nativeBuildInputs = [
                 logosModuleCheck
                 pkgs.python3
-              ] ++ lib.optional isLinux pkgs.binutils;
+              ] ++ (if isLinux then [ pkgs.binutils ] else [ pkgs.darwin.cctools ]);
             } ''
               set -euo pipefail
               lib=${built.${version}}/lib
