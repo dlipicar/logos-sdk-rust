@@ -157,6 +157,8 @@ def check_linux(args: argparse.Namespace, expected: set[str]) -> list[str]:
                         f"undefined symbol version violation: {raw_name} (allowed families: {sorted(allowed_families)})"
                     )
             else:
+                if any(raw_name.startswith(p) for p in args.allow_undef_prefix):
+                    continue
                 if bind != "WEAK":
                     errors.append(f"unversioned strong undefined symbol: {raw_name}")
                 elif raw_name not in allowed_unversioned and not raw_name.startswith("_ITM_"):
@@ -238,11 +240,23 @@ def main() -> int:
     ap.add_argument("--placement", choices=["direct", "process"], default="direct")
     ap.add_argument("--shared-runtime", action="store_true")
     ap.add_argument("--glibc-floor", default=None, help="Maximum allowed GLIBC version (e.g. 2.40)")
+    ap.add_argument(
+        "--allow-undef-prefix",
+        action="append",
+        default=[],
+        help="Allow unversioned undefined symbols with this prefix (process placement only; e.g. wallet_ffi_)",
+    )
     args = ap.parse_args()
 
     if args.shared_runtime and args.placement != "process":
         print(
             "FAIL: --shared-runtime requires --placement process (stepSDK-plan §4.4 P2)",
+            file=sys.stderr,
+        )
+        return 1
+    if args.allow_undef_prefix and args.placement != "process":
+        print(
+            "FAIL: --allow-undef-prefix requires --placement process",
             file=sys.stderr,
         )
         return 1
