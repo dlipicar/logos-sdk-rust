@@ -16,6 +16,9 @@ pub mod shapes_module_module;
 #[rustfmt::skip]
 #[path = "../rendered/shapes_module_provider.rs"]
 pub mod shapes_module_provider;
+#[rustfmt::skip]
+#[path = "../rendered/shapes_module_client.rs"]
+pub mod shapes_module_client;
 
 #[cfg(test)]
 mod tests {

@@ -18,6 +18,7 @@
 #[rustfmt::skip]
 #[path = "generated/lcn_NS_description_types.rs"]
 mod format_types;
+mod client_gen;
 mod model;
 mod names;
 mod provider_gen;
@@ -68,6 +69,9 @@ fn files(
     }
     if let Some(provider) = r.provider {
         out.push((format!("{stem}_provider.rs"), provider));
+    }
+    if let Some(client) = r.client {
+        out.push((format!("{stem}_client.rs"), client));
     }
     if let Some(b) = &d.binding {
         let (exports, map) = export_lists(stem, b, settings.async_api);

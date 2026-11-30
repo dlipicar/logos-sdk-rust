@@ -28,6 +28,7 @@ pub mod alloc;
 pub mod arena;
 pub mod async_provider;
 pub mod cbor;
+pub mod consumer;
 pub mod convert;
 pub mod diag;
 pub mod executor;

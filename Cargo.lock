@@ -111,3 +111,10 @@ version = "0.1.0"
 dependencies = [
  "logos-sdk",
 ]
+
+[[package]]
+name = "watch-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]

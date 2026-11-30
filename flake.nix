@@ -182,7 +182,7 @@
                 cp target/release/sdk-checks $out/bin/
                 cp target/release/libabi_probe${dylib} $out/lib/
                 cp target/release/libgoldens${dylib} target/release/libgoldens.a $out/lib/
-                for m in meter_module sensor_module shapes_module tuner_module metrics_only_module idle_module coverage_module conform_probe_module; do
+                for m in meter_module sensor_module shapes_module tuner_module metrics_only_module idle_module coverage_module conform_probe_module watch_module; do
                   cp target/release/lib''${m}${dylib} $out/lib/
                 done
                 sed -n 's/.*native-static-libs: //p' native.txt | tail -1 > $out/lib/goldens-native-libs.txt
@@ -212,7 +212,7 @@
             + ''
               $g render --out sdk-path --sdk-path ::sdk_reexport::sdk $d/shapes_module.lcnbd
               mkdir -p $out/sdk-path
-              cp sdk-path/shapes_module_types.rs sdk-path/shapes_module_probe.rs sdk-path/shapes_module_module.rs sdk-path/shapes_module_provider.rs \
+              cp sdk-path/shapes_module_types.rs sdk-path/shapes_module_probe.rs sdk-path/shapes_module_module.rs sdk-path/shapes_module_provider.rs sdk-path/shapes_module_client.rs \
                 $out/sdk-path/
               $g render --out sdk --sdk-path crate $d/logos.lcnbd
               $g render --out sdk-rc --sdk-path crate $d/logos_runtime_control.lcnbd
@@ -484,6 +484,10 @@
                 echo "== coload meter_module + sensor_module"
                 $c coload "$lib/libmeter_module${dylib}" --module-a:meter_module \
                   "$lib/libsensor_module${dylib}" --module-b:sensor_module
+                echo "== consumer watch_module -> meter_module (all 5 orders + G339 1024 bound)"
+                $c consumer "$lib/libwatch_module${dylib}" --module:watch_module \
+                  --provider:"$lib/libmeter_module${dylib}" --provider-module:meter_module \
+                  --delivery-bound
               } 2>&1 | tee report.txt
               mkdir -p $out
               cp report.txt $out/

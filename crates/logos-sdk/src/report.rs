@@ -97,6 +97,41 @@ impl PinnedCallSlot {
         }
     }
 
+    fn cancel(&self) {
+        let cancel_fn = {
+            let mut g = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if g.released {
+                return;
+            }
+            // SAFETY: `self.raw` stays allocated until `released == true` after `in_op == 0`.
+            let vt = unsafe { (*self.raw).vtable };
+            if vt.is_null() {
+                return;
+            }
+            // SAFETY: `vt` is valid per `check_async_call`.
+            let f = unsafe { (*vt).cancel };
+            g.in_op += 1;
+            f
+        };
+        if let Some(f) = cancel_fn {
+            let _ = panic::catch(|| {
+                // SAFETY: `self.raw` is pinned and `in_op > 0` blocks `release` until we decrement.
+                unsafe { f(self.raw) };
+            });
+        }
+        let mut g = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.in_op -= 1;
+        if g.in_op == 0 {
+            self.cv.notify_all();
+        }
+    }
+
     fn release_once(&self) {
         let release_fn = {
             let mut g = match self.state.lock() {
@@ -178,8 +213,38 @@ impl ReleaseSet {
         ReleaseSet { next_id: AtomicU64::new(1), calls: Mutex::new(HashMap::new()) }
     }
 
-    fn alloc_id(&self) -> u64 {
+    pub(crate) fn alloc_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn register_call(&self, id: u64, call: LogosAsyncCall) {
+        self.insert(id, PinnedCallSlot::new(call));
+    }
+
+    pub(crate) fn submit_id(&self, id: u64) {
+        let slot = {
+            let g = match self.calls.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.get(&id).cloned()
+        };
+        if let Some(s) = slot {
+            s.submit();
+        }
+    }
+
+    pub(crate) fn cancel_id(&self, id: u64) {
+        let slot = {
+            let g = match self.calls.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.get(&id).cloned()
+        };
+        if let Some(s) = slot {
+            s.cancel();
+        }
     }
 
     fn insert(&self, id: u64, slot: Arc<PinnedCallSlot>) {

@@ -92,9 +92,11 @@ pub struct Rendered {
     pub probe_c: String,
     /// `<stem>_module.rs`, for a module binding: its exported symbols.
     pub module: Option<String>,
-    /// `<stem>_provider.rs`, for a module binding: the shared-mode provider trait, C converters
-    /// and runtime bridge.
+    /// `<stem>_provider.rs`, for a module binding: the shared and confined provider traits, C
+    /// converters and runtime bridges.
     pub provider: Option<String>,
+    /// `<stem>_client.rs`, for a module binding: the typed consumer client over `Route`.
+    pub client: Option<String>,
 }
 
 struct Renderer<'a> {
@@ -179,6 +181,7 @@ pub fn render(d: &Description, settings: &Settings) -> R<Rendered> {
         probe_c: r.probe_c()?,
         module: r.module_rs()?,
         provider: crate::provider_gen::render_provider(&pctx)?,
+        client: crate::client_gen::render_client(&pctx)?,
     })
 }
 

@@ -1,0 +1,1762 @@
+//! Consumer runtime: Runtime Control client, `RouteSet`, `Route`, `Subscription`, general
+//! `PreparedCall` and runtime-neutral `AsyncCall` futures
+//! [SPEC INTERFACE §2.5, §2.7, §2.8, §2.9.1, §5.2; RUNTIME §9.3; DECISIONS G339, G464]
+//! (stepSDK-plan §3.5, §7.1 R5).
+
+use crate::abi::{
+    LOGOS_ASYNC_CALL_ABI_VERSION, LOGOS_ROUTE_VTABLE_ABI_VERSION, LogosAsyncCall,
+    LogosAsyncCallVtable, LogosAsyncCallbacks, LogosAsyncOptions, LogosErrorCode,
+    LogosResponseOwner, LogosResult, LogosRouteHandle, LogosRouteVtable,
+    LogosRuntimeControlBinding, LogosSubscriptionId,
+};
+use crate::async_provider::ConfinedServices;
+use crate::cbor::{self, DecodeOptions};
+use crate::common::logos::SchemaCommitment;
+use crate::executor::{Poster, is_on_any_module_thread};
+use crate::failure::{ErrorCode, Failure};
+use crate::panic;
+use crate::provider::{Event, Services, check_runtime_control, read_status};
+use crate::report::{HandoffFn, ReleaseSet};
+use crate::runtime_control::logos::runtime::RouteId;
+use crate::runtime_control::logos::runtime_control::{
+    CloseRouteRequest, CloseRouteResponse, EstablishRouteRequest, EstablishRouteResponse,
+    ProviderRequirementCardinality, Reason, RenewRouteRequest, RenewRouteResponse, RouteAccess,
+    RouteRecord, RouteState,
+};
+use crate::schema;
+use crate::service::{CompletionGuard, ServiceThread, is_in_completion, is_in_rc_end_callback};
+use crate::typed::{self, BoundedText, Typed};
+use crate::wipe::{Sensitive, Wipe};
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::task::{Context, Poll, Waker};
+use std::thread::JoinHandle;
+
+/// [DECISIONS G339] Default subscription delivery queue bound (1024 waiting events).
+pub const MAX_SUBSCRIPTION_DELIVERIES: usize = 1024;
+
+static NEXT_REQ_KEY: AtomicU64 = AtomicU64::new(1);
+static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Non-zero when this thread is executing a route's event handler or end callback
+    /// (handler-rule check, IF l.1934-1940).
+    static ACTIVE_ROUTE_ID: Cell<u64> = const { Cell::new(0) };
+
+    /// Non-zero when this thread is executing a subscription's event handler
+    /// (allows self-unsubscribe, IF l.1934-1940).
+    static ACTIVE_SUB_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+struct RouteCallbackGuard {
+    prev_route: u64,
+    prev_sub: u64,
+}
+
+impl RouteCallbackGuard {
+    fn enter(route_id: u64, sub_id: u64) -> Self {
+        let prev_route = ACTIVE_ROUTE_ID.with(|c| c.replace(route_id));
+        let prev_sub = ACTIVE_SUB_ID.with(|c| c.replace(sub_id));
+        RouteCallbackGuard { prev_route, prev_sub }
+    }
+}
+
+impl Drop for RouteCallbackGuard {
+    fn drop(&mut self) {
+        ACTIVE_ROUTE_ID.with(|c| c.set(self.prev_route));
+        ACTIVE_SUB_ID.with(|c| c.set(self.prev_sub));
+    }
+}
+
+fn is_in_route_handler(route_id: u64) -> bool {
+    route_id != 0 && ACTIVE_ROUTE_ID.with(|c| c.get() == route_id)
+}
+
+fn fresh_request_key() -> BoundedText<1, 128> {
+    let n = NEXT_REQ_KEY.fetch_add(1, Ordering::Relaxed);
+    BoundedText::<1, 128>::new(format!("rs-{n}")).expect("short ASCII request key")
+}
+
+/// Validates a `LogosRouteHandle` returned by `materialize_route` (I66 order).
+unsafe fn check_route_handle(h: &LogosRouteHandle) -> Result<(), Failure> {
+    if h.vtable.is_null() {
+        return Err(Failure::module("route handle: null vtable"));
+    }
+    if h.state.is_null() {
+        return Err(Failure::module("route handle: null state"));
+    }
+    // SAFETY: `h.vtable` is non-null.
+    let (ver, size) = unsafe { ((*h.vtable).abi_version, (*h.vtable).struct_size) };
+    if ver != LOGOS_ROUTE_VTABLE_ABI_VERSION {
+        return Err(Failure::new(
+            ErrorCode::VersionMismatch,
+            format!("route handle: unsupported version {ver}"),
+        ));
+    }
+    if size < size_of::<LogosRouteVtable>() {
+        return Err(Failure::new(
+            ErrorCode::VersionMismatch,
+            format!("route handle: struct_size {size} below {}", size_of::<LogosRouteVtable>()),
+        ));
+    }
+    // SAFETY: extent covers `LogosRouteVtable`.
+    let vt = unsafe { &*h.vtable };
+    if vt.call.is_none()
+        || vt.release_response.is_none()
+        || vt.subscribe.is_none()
+        || vt.unsubscribe.is_none()
+        || vt.release.is_none()
+        || vt.prepare_call.is_none()
+        || vt.observe_end.is_none()
+        || vt.observe_subscription_end.is_none()
+    {
+        return Err(Failure::module("route handle: missing required vtable op"));
+    }
+    Ok(())
+}
+
+unsafe fn check_async_call_vtable(c: &LogosAsyncCall) -> Result<(), Failure> {
+    if c.vtable.is_null() || c.state.is_null() {
+        return Err(Failure::module("prepared call: null vtable or state"));
+    }
+    // SAFETY: `c.vtable` is non-null.
+    let (ver, size) = unsafe { ((*c.vtable).abi_version, (*c.vtable).struct_size) };
+    if ver != LOGOS_ASYNC_CALL_ABI_VERSION || size < size_of::<LogosAsyncCallVtable>() {
+        return Err(Failure::new(
+            ErrorCode::VersionMismatch,
+            format!("prepared call: unsupported vtable version {ver} / size {size}"),
+        ));
+    }
+    // SAFETY: extent covers `LogosAsyncCallVtable`.
+    let vt = unsafe { &*c.vtable };
+    if vt.submit.is_none() || vt.cancel.is_none() || vt.release.is_none() {
+        return Err(Failure::module("prepared call: missing vtable op"));
+    }
+    Ok(())
+}
+
+/// Encodes and validates an outbound request `Req` against `Req::schema()`.
+pub fn encode_checked_request<Req: Typed>(req: &Req, marked: bool) -> Result<Vec<u8>, Failure> {
+    let mut bytes = typed::to_cbor(req);
+    let mut v = match cbor::decode(&bytes, &DecodeOptions::PAYLOAD) {
+        Ok(v) => v,
+        Err(_) => {
+            bytes.wipe();
+            return Err(Failure::new(
+                ErrorCode::InvalidParams,
+                "the request does not encode as Logos CBOR",
+            ));
+        }
+    };
+    let ok = schema::validate(Req::schema(), &v, marked).is_ok();
+    if marked {
+        v.wipe();
+    }
+    if !ok {
+        bytes.wipe();
+        return Err(Failure::new(
+            ErrorCode::InvalidParams,
+            "the request does not match its schema",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Decodes and validates a provider response `Resp` against `Resp::schema()`.
+pub fn decode_checked_response<Resp: Typed>(bytes: &[u8], marked: bool) -> Result<Resp, Failure> {
+    let mut v = cbor::decode(bytes, &DecodeOptions::PAYLOAD)
+        .map_err(|_| Failure::module("provider response is not Logos deterministic CBOR"))?;
+    let valid = schema::validate(Resp::schema(), &v, marked).is_ok();
+    let parsed = if valid { Resp::from_valid(&v) } else { None };
+    if marked {
+        v.wipe();
+    }
+    parsed.ok_or_else(|| Failure::module("provider response does not match its schema"))
+}
+
+// General PreparedCall & AsyncCall (stepSDK-plan §3.5 Cases 1-4) -------------------------------
+
+/// Raw prepared-call outcome delivered from the Runtime completion callback.
+pub type RawCallResult = Result<Vec<u8>, Failure>;
+
+struct PreparedCallInner {
+    call_id: u64,
+    releases: Arc<ReleaseSet>,
+    handoff: HandoffFn,
+    submitted: AtomicBool,
+    released: AtomicBool,
+}
+
+/// A prepared asynchronous call on a [`Route`] or Runtime Control binding
+/// [SPEC INTERFACE §2.9.1] (stepSDK-plan §3.5).
+///
+/// Tracks its underlying C handle inside the owning [`RouteSet`]'s [`ReleaseSet`] so:
+/// - releasing from inside its own completion callback hands off release to the module/service
+///   thread (Case 1, IF l.2043);
+/// - active `submit` and `cancel` calls complete before `release` runs (Case 4, IF l.2039);
+/// - even a forgotten `PreparedCall` is released during `RouteSet::close()` / destroy (Case 3,
+///   IF l.2005).
+pub struct PreparedCall {
+    inner: Arc<PreparedCallInner>,
+}
+
+impl std::fmt::Debug for PreparedCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedCall").field("id", &self.inner.call_id).finish()
+    }
+}
+
+impl PreparedCall {
+    /// Submits this prepared call once (INTERFACE §2.9.1). Calling a second time is a no-op.
+    pub fn submit(&self) {
+        if self.inner.submitted.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.inner.releases.submit_id(self.inner.call_id);
+    }
+
+    /// Requests local cancellation of this prepared call (safe before or after `submit`).
+    pub fn cancel(&self) {
+        self.inner.releases.cancel_id(self.inner.call_id);
+    }
+
+    /// Releases this prepared call explicitly.
+    ///
+    /// If called from inside the call's own completion callback (Case 1), hands the release off
+    /// to the instance's module/service thread so it never deadlocks on IF l.2043.
+    pub fn release(&self) {
+        if self.inner.released.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let id = self.inner.call_id;
+        if is_in_completion(id) {
+            let rels = Arc::clone(&self.inner.releases);
+            let _ = (self.inner.handoff)(Box::new(move || {
+                rels.release_id(id);
+            }));
+        } else {
+            self.inner.releases.release_id(id);
+        }
+    }
+}
+
+impl Drop for PreparedCall {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+struct CompletionBox {
+    call_id: u64,
+    marked: bool,
+    on_done: Option<Box<dyn FnOnce(RawCallResult) + Send + 'static>>,
+}
+
+unsafe extern "C" fn consumer_complete_trampoline(
+    user_data: *mut c_void,
+    result: LogosResult,
+    response_cbor: *const u8,
+    response_cbor_len: usize,
+    mut owner: LogosResponseOwner,
+) {
+    let _ = panic::catch(|| {
+        if user_data.is_null() {
+            // SAFETY: clearing Runtime-provided owner.
+            unsafe { owner.clear() };
+            return;
+        }
+        // SAFETY: `user_data` came from `Box::into_raw(Box::new(CompletionBox))`; `complete` runs
+        // at most once per prepared call.
+        let mut cb = unsafe { Box::from_raw(user_data.cast::<CompletionBox>()) };
+        let outcome = if result.code == ErrorCode::Ok.raw() {
+            if response_cbor_len == 0 {
+                Ok(Vec::new())
+            } else if response_cbor.is_null() {
+                Err(Failure::module("async call completed OK with null response buffer"))
+            } else {
+                // SAFETY: `response_cbor` is valid until `owner.clear()` below.
+                let slice = unsafe { std::slice::from_raw_parts(response_cbor, response_cbor_len) };
+                Ok(slice.to_vec())
+            }
+        } else {
+            // SAFETY: `result` diagnostics stay valid until `owner.clear()` below.
+            match unsafe { read_status(result) } {
+                Ok(()) => Err(Failure::module("async call failed with unknown status")),
+                Err(f) => Err(f),
+            }
+        };
+        // Clear owner IMMEDIATELY after copying bytes / diagnostics (IF §2.7.1, §2.9.1).
+        // SAFETY: `owner` is owned by this completion callback.
+        unsafe { owner.clear() };
+
+        let _guard = CompletionGuard::enter(cb.call_id);
+        if let Some(f) = cb.on_done.take() {
+            let res = panic::catch(move || f(outcome));
+            if res.is_err() {
+                panic::log_line("panic inside prepared call completion handler");
+            }
+        } else if cb.marked {
+            if let Ok(mut b) = outcome {
+                b.wipe();
+            }
+        }
+    });
+}
+
+/// Shared waiter state behind [`AsyncCall`].
+struct AsyncWaiter {
+    marked: bool,
+    state: Mutex<AsyncWaiterState>,
+}
+
+struct AsyncWaiterState {
+    result: Option<RawCallResult>,
+    waker: Option<Waker>,
+}
+
+impl Drop for AsyncWaiter {
+    fn drop(&mut self) {
+        // Case 2 (stepSDK-plan §3.5): a stored result never taken is wiped on drop when marked.
+        if self.marked {
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(Ok(ref mut bytes)) = g.result {
+                bytes.wipe();
+            }
+        }
+    }
+}
+
+/// Runtime-neutral future for an asynchronous typed provider call (stepSDK-plan §3.5).
+///
+/// Works on the SDK's confined executor, `tokio`, or any `std::task::Waker`-based executor.
+/// Dropping the future cancels and releases the underlying prepared call (handing off release
+/// automatically if dropped inside its own completion callback, Case 1).
+pub struct AsyncCall<Resp> {
+    call: Option<PreparedCall>,
+    waiter: Option<Arc<AsyncWaiter>>,
+    immediate: Option<Result<Resp, Failure>>,
+    decode: fn(&[u8]) -> Result<Resp, Failure>,
+    marked: bool,
+    _marker: PhantomData<fn() -> Resp>,
+}
+
+impl<Resp> std::fmt::Debug for AsyncCall<Resp> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncCall").finish()
+    }
+}
+
+impl<Resp> AsyncCall<Resp> {
+    /// Creates an immediately-failing future (e.g. request encoding or `prepare_call` failed).
+    pub fn immediate_err(f: Failure) -> Self {
+        AsyncCall {
+            call: None,
+            waiter: None,
+            immediate: Some(Err(f)),
+            decode: |_| Err(Failure::module("unreachable")),
+            marked: false,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Requests cancellation of this in-flight async call (`&self` so Drop waits for active
+    /// `cancel`, Case 4).
+    pub fn cancel(&self) {
+        if let Some(c) = &self.call {
+            c.cancel();
+        }
+    }
+}
+
+impl<Resp> Unpin for AsyncCall<Resp> {}
+
+impl<Resp> Future for AsyncCall<Resp> {
+    type Output = Result<Resp, Failure>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(res) = self.immediate.take() {
+            return Poll::Ready(res);
+        }
+        let Some(waiter) = &self.waiter else {
+            return Poll::Ready(Err(Failure::module("AsyncCall polled after completion")));
+        };
+        let raw = {
+            let mut g = waiter.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(r) = g.result.take() {
+                Some(r)
+            } else {
+                g.waker = Some(cx.waker().clone());
+                None
+            }
+        };
+        let Some(raw) = raw else {
+            return Poll::Pending;
+        };
+        let out = match raw {
+            Ok(mut bytes) => {
+                let decoded = (self.decode)(&bytes);
+                if self.marked {
+                    bytes.wipe();
+                }
+                decoded
+            }
+            Err(f) => Err(f),
+        };
+        Poll::Ready(out)
+    }
+}
+
+// Subscriptions with G339 1024 delivery bound --------------------------------------------------
+
+/// Callback invoked for each delivered event payload.
+pub type EventCallback = Box<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
+
+/// Callback invoked once when a subscription ends (by Runtime or G339 overflow).
+pub type SubscriptionEndCallback = Box<dyn FnOnce(ErrorCode) + Send + 'static>;
+
+/// Callback invoked when a route ends.
+pub type RouteEndCallback = Box<dyn Fn(ErrorCode) + Send + Sync + 'static>;
+
+struct SubQueue {
+    events: VecDeque<Vec<u8>>,
+    overflowed: bool,
+    runtime_end: Option<ErrorCode>,
+    closed: bool,
+}
+
+struct SubShared {
+    route_id: u64,
+    sub_id: AtomicU64,
+    delivery_bound: usize,
+    route_weak: Weak<RouteInner>,
+    on_event: EventCallback,
+    on_end: Mutex<Option<SubscriptionEndCallback>>,
+    end_fired: AtomicBool,
+    unsubscribed: AtomicBool,
+    queue: Mutex<SubQueue>,
+    cv: Condvar,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SubShared {
+    fn id(&self) -> LogosSubscriptionId {
+        self.sub_id.load(Ordering::SeqCst)
+    }
+
+    fn fire_end_once(&self, reason: ErrorCode) {
+        if self.end_fired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let cb = self.on_end.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(f) = cb {
+            let _guard = RouteCallbackGuard::enter(self.route_id, self.id());
+            let _ = panic::catch(move || f(reason));
+        }
+    }
+
+    fn push_event(&self, bytes: Vec<u8>) {
+        let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if g.closed || g.overflowed || g.runtime_end.is_some() {
+            return;
+        }
+        if g.events.len() >= self.delivery_bound {
+            // [G339] Exceeded delivery bound: stop accepting, let already-queued events drain,
+            // then end subscription MODULE_ERROR.
+            g.overflowed = true;
+            self.cv.notify_all();
+            return;
+        }
+        g.events.push_back(bytes);
+        self.cv.notify_one();
+    }
+
+    fn signal_runtime_end(&self, reason: ErrorCode) {
+        let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if g.runtime_end.is_none() {
+            g.runtime_end = Some(reason);
+        }
+        self.cv.notify_all();
+    }
+
+    fn unsubscribe_and_stop(&self) -> Result<(), Failure> {
+        let first = !self.unsubscribed.swap(true, Ordering::SeqCst);
+        let mut res = Ok(());
+        let sid = self.id();
+        if first && sid != 0 {
+            if let Some(route) = self.route_weak.upgrade() {
+                res = route.raw_unsubscribe(sid);
+            }
+        }
+        let self_unsub = sid != 0 && ACTIVE_SUB_ID.with(|c| c.get() == sid);
+        {
+            let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+            g.closed = true;
+            self.cv.notify_all();
+        }
+        if !self_unsub {
+            let h = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(handle) = h {
+                if handle.thread().id() != std::thread::current().id() {
+                    let _ = handle.join();
+                }
+            }
+        }
+        res
+    }
+}
+
+fn subscription_delivery_loop(sub: Arc<SubShared>) {
+    loop {
+        let step = {
+            let mut g = sub.queue.lock().unwrap_or_else(|p| p.into_inner());
+            while g.events.is_empty() && !g.closed && !g.overflowed && g.runtime_end.is_none() {
+                g = sub.cv.wait(g).unwrap_or_else(|p| p.into_inner());
+            }
+            if let Some(ev) = g.events.pop_front() {
+                Ok(ev)
+            } else if g.overflowed {
+                Err(Some(ErrorCode::Module))
+            } else if let Some(rc) = g.runtime_end {
+                Err(Some(rc))
+            } else {
+                Err(None)
+            }
+        };
+        match step {
+            Ok(bytes) => {
+                let _guard = RouteCallbackGuard::enter(sub.route_id, sub.id());
+                let _ = panic::catch(|| (sub.on_event)(bytes));
+            }
+            Err(Some(reason)) => {
+                if reason == ErrorCode::Module && !sub.unsubscribed.swap(true, Ordering::SeqCst) {
+                    let sid = sub.id();
+                    if sid != 0 {
+                        if let Some(route) = sub.route_weak.upgrade() {
+                            let _ = route.raw_unsubscribe(sid);
+                        }
+                    }
+                }
+                sub.fire_end_once(reason);
+                break;
+            }
+            Err(None) => break,
+        }
+    }
+}
+
+/// Active event subscription on a [`Route`]. Unsubscribes on [`Subscription::unsubscribe`] or
+/// [`RouteSet::close`].
+#[derive(Clone)]
+pub struct Subscription {
+    inner: Arc<SubShared>,
+}
+
+impl std::fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subscription").field("sub_id", &self.inner.id()).finish()
+    }
+}
+
+impl Subscription {
+    /// Subscription identifier assigned by the Runtime.
+    pub fn id(&self) -> LogosSubscriptionId {
+        self.inner.id()
+    }
+
+    /// Unsubscribes from the event (idempotent; permitted as self-unsubscribe inside its own
+    /// handler per IF l.1934-1940).
+    pub fn unsubscribe(&self) -> Result<(), Failure> {
+        self.inner.unsubscribe_and_stop()
+    }
+}
+
+// Route ----------------------------------------------------------------------------------------
+
+struct RouteInner {
+    id: u64,
+    raw: *mut LogosRouteHandle,
+    released: AtomicBool,
+    releases: Arc<ReleaseSet>,
+    handoff: HandoffFn,
+    on_end: Option<RouteEndCallback>,
+    subs: Mutex<HashMap<LogosSubscriptionId, Arc<SubShared>>>,
+    /// Keeps raw user_data pointer for `observe_end` / `observe_subscription_end` alive until
+    /// `raw_release` returns (so the Runtime finishes all end callbacks before we free it!).
+    cb_state: Mutex<Option<usize>>,
+}
+
+// SAFETY: `raw` is a heap-pinned `LogosRouteHandle` whose vtable ops are thread-safe per IF §2.8,
+// and freed only after `vtable.release` returns (which waits for all handlers/end callbacks).
+unsafe impl Send for RouteInner {}
+// SAFETY: As above.
+unsafe impl Sync for RouteInner {}
+
+struct RouteCbState {
+    route_id: u64,
+    inner: Weak<RouteInner>,
+}
+
+unsafe extern "C" fn route_end_trampoline(reason: LogosErrorCode, user_data: *mut c_void) {
+    let _ = panic::catch(|| {
+        if user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` points to `RouteCbState` which lives until `vtable.release` returns.
+        let st = unsafe { &*user_data.cast::<RouteCbState>() };
+        if let Some(inner) = st.inner.upgrade() {
+            let code = ErrorCode::from_raw(reason).unwrap_or(ErrorCode::Module);
+            let _guard = RouteCallbackGuard::enter(st.route_id, 0);
+            if let Some(cb) = &inner.on_end {
+                let _ = panic::catch(|| cb(code));
+            }
+        }
+    });
+}
+
+unsafe extern "C" fn route_sub_end_trampoline(
+    sub_id: LogosSubscriptionId,
+    reason: LogosErrorCode,
+    user_data: *mut c_void,
+) {
+    let _ = panic::catch(|| {
+        if user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` points to `RouteCbState` which lives until `vtable.release` returns.
+        let st = unsafe { &*user_data.cast::<RouteCbState>() };
+        if let Some(inner) = st.inner.upgrade() {
+            let code = ErrorCode::from_raw(reason).unwrap_or(ErrorCode::Module);
+            let sub = {
+                let g = inner.subs.lock().unwrap_or_else(|p| p.into_inner());
+                g.get(&sub_id).cloned()
+            };
+            if let Some(s) = sub {
+                s.signal_runtime_end(code);
+            }
+        }
+    });
+}
+
+struct SubEventCbState {
+    sub: Weak<SubShared>,
+}
+
+unsafe extern "C" fn sub_event_trampoline(
+    _event_name: *const c_char,
+    cbor_data: *const u8,
+    cbor_data_len: usize,
+    user_data: *mut c_void,
+) {
+    let _ = panic::catch(|| {
+        if user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` points to `SubEventCbState` kept alive until unsubscribe/release.
+        let st = unsafe { &*user_data.cast::<SubEventCbState>() };
+        let Some(sub) = st.sub.upgrade() else {
+            return;
+        };
+        let bytes = if cbor_data_len == 0 || cbor_data.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: `cbor_data` holds `cbor_data_len` bytes for the duration of this callback.
+            unsafe { std::slice::from_raw_parts(cbor_data, cbor_data_len) }.to_vec()
+        };
+        sub.push_event(bytes);
+    });
+}
+
+impl RouteInner {
+    fn raw_unsubscribe(&self, sub_id: LogosSubscriptionId) -> Result<(), Failure> {
+        if self.released.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // SAFETY: `self.raw` passed `check_route_handle` and stays alive until `release_once`.
+        let r = unsafe {
+            let vt = &*(*self.raw).vtable;
+            let unsub = vt.unsubscribe.expect("checked");
+            unsub(self.raw, sub_id)
+        };
+        // SAFETY: `r` is the status returned by `unsubscribe`.
+        unsafe { read_status(r) }
+    }
+
+    fn release_once(&self) {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Unsubscribe all active subscriptions BEFORE releasing the route handle (IF §2.5).
+        let subs: Vec<Arc<SubShared>> = {
+            let mut g = self.subs.lock().unwrap_or_else(|p| p.into_inner());
+            g.drain().map(|(_, s)| s).collect()
+        };
+        for s in subs {
+            let _ = s.unsubscribe_and_stop();
+        }
+        // SAFETY: `self.raw` is pinned and `release` waits for all active handlers/end callbacks.
+        let release_fn = unsafe { (*(*self.raw).vtable).release };
+        if let Some(f) = release_fn {
+            let _ = panic::catch(|| {
+                // SAFETY: called once per route handle.
+                unsafe { f(self.raw) };
+            });
+        }
+        // Now that `release` returned, no end callback can run again; free `RouteCbState` & `raw`.
+        if let Some(addr) = self.cb_state.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            // SAFETY: allocated by `Box::into_raw(Box::new(RouteCbState))`.
+            unsafe { drop(Box::from_raw(addr as *mut RouteCbState)) };
+        }
+        // SAFETY: allocated by `Box::into_raw(Box::new(LogosRouteHandle))`.
+        unsafe { drop(Box::from_raw(self.raw)) };
+    }
+}
+
+impl Drop for RouteInner {
+    fn drop(&mut self) {
+        self.release_once();
+    }
+}
+
+/// Materialized route to a provider module [SPEC INTERFACE §2.5, §2.8, §2.9.1].
+#[derive(Clone)]
+pub struct Route {
+    inner: Arc<RouteInner>,
+    /// Keep `SubEventCbState` boxes alive for the route's lifetime so late events before
+    /// `vtable.release` returns never see freed `user_data`.
+    sub_cbs: Arc<Mutex<Vec<usize>>>,
+}
+
+impl std::fmt::Debug for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Route").field("id", &self.inner.id).finish()
+    }
+}
+
+impl Route {
+    fn check_usable(&self) -> Result<(), Failure> {
+        if is_in_route_handler(self.inner.id) {
+            return Err(Failure::new(
+                ErrorCode::NotReady,
+                "route operation refused inside its own handler (INTERFACE l.1934)",
+            ));
+        }
+        if self.inner.released.load(Ordering::SeqCst) {
+            return Err(Failure::new(ErrorCode::NotReady, "route handle has been released"));
+        }
+        Ok(())
+    }
+
+    /// Synchronous blocking call on this route.
+    ///
+    /// Refused with `ErrorCode::NotReady` if called from inside this route's own handler OR from
+    /// a confined module thread (stepSDK-plan §3.3).
+    pub fn call_raw(&self, method: &str, params: &[u8]) -> Result<Vec<u8>, Failure> {
+        self.check_usable()?;
+        if is_on_any_module_thread() {
+            return Err(Failure::new(
+                ErrorCode::NotReady,
+                "synchronous route call refused on confined module thread",
+            ));
+        }
+        let c_method = CString::new(method)
+            .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+        // SAFETY: `self.inner.raw` passed `check_route_handle`.
+        let r = unsafe {
+            let vt = &*(*self.inner.raw).vtable;
+            let call = vt.call.expect("checked");
+            call(
+                self.inner.raw,
+                c_method.as_ptr(),
+                params.as_ptr(),
+                params.len(),
+                &mut out_ptr,
+                &mut out_len,
+            )
+        };
+        if r.code != ErrorCode::Ok.raw() {
+            // SAFETY: `r` is the status returned by `vtable.call`.
+            return match unsafe { read_status(r) } {
+                Ok(()) => Err(Failure::module("route call failed")),
+                Err(f) => Err(f),
+            };
+        }
+        let bytes = if out_len == 0 {
+            Vec::new()
+        } else if out_ptr.is_null() {
+            return Err(Failure::module("route call returned null buffer with nonzero length"));
+        } else {
+            // SAFETY: `out_ptr` has `out_len` readable bytes until `release_response`.
+            unsafe { std::slice::from_raw_parts(out_ptr, out_len) }.to_vec()
+        };
+        if !out_ptr.is_null() {
+            // SAFETY: releasing Runtime-allocated response buffer via `release_response`.
+            unsafe {
+                let vt = &*(*self.inner.raw).vtable;
+                let rel = vt.release_response.expect("checked");
+                rel(self.inner.raw, out_ptr, out_len);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Synchronous typed call on this route.
+    pub fn call_typed<Req: Typed, Resp: Typed>(
+        &self,
+        method: &str,
+        req: &Req,
+        sensitive_req: bool,
+        sensitive_resp: bool,
+    ) -> Result<Resp, Failure> {
+        let mut req_bytes = encode_checked_request(req, sensitive_req)?;
+        let res = self.call_raw(method, &req_bytes);
+        if sensitive_req {
+            req_bytes.wipe();
+        }
+        let mut resp_bytes = res?;
+        let out = decode_checked_response::<Resp>(&resp_bytes, sensitive_resp);
+        if sensitive_resp {
+            resp_bytes.wipe();
+        }
+        out
+    }
+
+    /// Prepares an asynchronous raw CBOR call on this route (callback form).
+    pub fn prepare_raw(
+        &self,
+        method: &str,
+        params: &[u8],
+        timeout_ms: Option<u64>,
+        marked: bool,
+        on_done: impl FnOnce(RawCallResult) + Send + 'static,
+    ) -> Result<PreparedCall, Failure> {
+        self.check_usable()?;
+        let c_method = CString::new(method)
+            .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        let call_id = self.inner.releases.alloc_id();
+        let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+            call_id,
+            marked,
+            on_done: Some(Box::new(on_done)),
+        }));
+        let opts = LogosAsyncOptions {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncOptions>(),
+            has_timeout: timeout_ms.is_some(),
+            timeout_ms: timeout_ms.unwrap_or(0),
+        };
+        let callbacks = LogosAsyncCallbacks {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncCallbacks>(),
+            complete: Some(consumer_complete_trampoline),
+            user_data: cb_ptr.cast::<c_void>(),
+        };
+        let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
+        // SAFETY: `self.inner.raw` passed `check_route_handle`.
+        let r = unsafe {
+            let vt = &*(*self.inner.raw).vtable;
+            let prep = vt.prepare_call.expect("checked");
+            prep(
+                self.inner.raw,
+                c_method.as_ptr(),
+                params.as_ptr(),
+                params.len(),
+                &opts,
+                &callbacks,
+                &mut raw_call,
+            )
+        };
+        if r.code != ErrorCode::Ok.raw() {
+            // SAFETY: `prepare_call` failed, so completion will never fire.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r) } {
+                Ok(()) => Err(Failure::module("prepare_call failed")),
+                Err(f) => Err(f),
+            };
+        }
+        // SAFETY: validating returned `raw_call`.
+        if let Err(f) = unsafe { check_async_call_vtable(&raw_call) } {
+            // SAFETY: malformed handle, reclaim completion box.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            return Err(f);
+        }
+        self.inner.releases.register_call(call_id, raw_call);
+        Ok(PreparedCall {
+            inner: Arc::new(PreparedCallInner {
+                call_id,
+                releases: Arc::clone(&self.inner.releases),
+                handoff: Arc::clone(&self.inner.handoff),
+                submitted: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    /// Prepares an asynchronous typed call on this route (callback form).
+    pub fn prepare_typed<Req: Typed, Resp: Typed + 'static>(
+        &self,
+        method: &str,
+        req: &Req,
+        timeout_ms: Option<u64>,
+        sensitive_req: bool,
+        sensitive_resp: bool,
+        on_done: impl FnOnce(Result<Resp, Failure>) + Send + 'static,
+    ) -> Result<PreparedCall, Failure> {
+        let mut req_bytes = encode_checked_request(req, sensitive_req)?;
+        let res = self.prepare_raw(method, &req_bytes, timeout_ms, sensitive_resp, move |raw| {
+            let decoded = match raw {
+                Ok(mut b) => {
+                    let r = decode_checked_response::<Resp>(&b, sensitive_resp);
+                    if sensitive_resp {
+                        b.wipe();
+                    }
+                    r
+                }
+                Err(f) => Err(f),
+            };
+            on_done(decoded);
+        });
+        if sensitive_req {
+            req_bytes.wipe();
+        }
+        res
+    }
+
+    /// Starts an asynchronous typed call on this route, returning a runtime-neutral [`AsyncCall`]
+    /// future.
+    pub fn call_async_typed<Req: Typed, Resp: Typed + 'static>(
+        &self,
+        method: &str,
+        req: &Req,
+        timeout_ms: Option<u64>,
+        sensitive_req: bool,
+        sensitive_resp: bool,
+    ) -> AsyncCall<Resp> {
+        let mut req_bytes = match encode_checked_request(req, sensitive_req) {
+            Ok(b) => b,
+            Err(f) => return AsyncCall::immediate_err(f),
+        };
+        let waiter = Arc::new(AsyncWaiter {
+            marked: sensitive_resp,
+            state: Mutex::new(AsyncWaiterState { result: None, waker: None }),
+        });
+        let waiter_tx = Arc::clone(&waiter);
+        let prep = self.prepare_raw(method, &req_bytes, timeout_ms, sensitive_resp, move |raw| {
+            let waker = {
+                let mut g = waiter_tx.state.lock().unwrap_or_else(|p| p.into_inner());
+                g.result = Some(raw);
+                g.waker.take()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+        if sensitive_req {
+            req_bytes.wipe();
+        }
+        let call = match prep {
+            Ok(c) => c,
+            Err(f) => return AsyncCall::immediate_err(f),
+        };
+        call.submit();
+        let decode: fn(&[u8]) -> Result<Resp, Failure> = if sensitive_resp {
+            |b| decode_checked_response::<Resp>(b, true)
+        } else {
+            |b| decode_checked_response::<Resp>(b, false)
+        };
+        AsyncCall {
+            call: Some(call),
+            waiter: Some(waiter),
+            immediate: None,
+            decode,
+            marked: sensitive_resp,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Starts an asynchronous sensitive-response call, wrapping the response in [`Sensitive<Resp>`].
+    pub fn call_async_sensitive<Req: Typed, Resp: Typed + Wipe + 'static>(
+        &self,
+        method: &str,
+        req: &Req,
+        timeout_ms: Option<u64>,
+        sensitive_req: bool,
+    ) -> AsyncCall<Sensitive<Resp>> {
+        let mut req_bytes = match encode_checked_request(req, sensitive_req) {
+            Ok(b) => b,
+            Err(f) => return AsyncCall::immediate_err(f),
+        };
+        let waiter = Arc::new(AsyncWaiter {
+            marked: true,
+            state: Mutex::new(AsyncWaiterState { result: None, waker: None }),
+        });
+        let waiter_tx = Arc::clone(&waiter);
+        let prep = self.prepare_raw(method, &req_bytes, timeout_ms, true, move |raw| {
+            let waker = {
+                let mut g = waiter_tx.state.lock().unwrap_or_else(|p| p.into_inner());
+                g.result = Some(raw);
+                g.waker.take()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+        if sensitive_req {
+            req_bytes.wipe();
+        }
+        let call = match prep {
+            Ok(c) => c,
+            Err(f) => return AsyncCall::immediate_err(f),
+        };
+        call.submit();
+        AsyncCall {
+            call: Some(call),
+            waiter: Some(waiter),
+            immediate: None,
+            decode: |b| decode_checked_response::<Resp>(b, true).map(Sensitive::new),
+            marked: true,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Subscribes to raw CBOR event `event_id` with G339's 1024-event delivery bound.
+    pub fn subscribe_raw(
+        &self,
+        event_id: &CStr,
+        on_event: EventCallback,
+        on_end: Option<SubscriptionEndCallback>,
+    ) -> Result<Subscription, Failure> {
+        self.subscribe_raw_bounded(event_id, MAX_SUBSCRIPTION_DELIVERIES, on_event, on_end)
+    }
+
+    /// Subscribes to raw CBOR event `event_id` with an explicit delivery bound.
+    pub fn subscribe_raw_bounded(
+        &self,
+        event_id: &CStr,
+        delivery_bound: usize,
+        on_event: EventCallback,
+        on_end: Option<SubscriptionEndCallback>,
+    ) -> Result<Subscription, Failure> {
+        self.check_usable()?;
+        let bound = delivery_bound.max(1);
+        let placeholder_sub = Arc::new(SubShared {
+            route_id: self.inner.id,
+            sub_id: AtomicU64::new(0),
+            delivery_bound: bound,
+            route_weak: Arc::downgrade(&self.inner),
+            on_event,
+            on_end: Mutex::new(on_end),
+            end_fired: AtomicBool::new(false),
+            unsubscribed: AtomicBool::new(false),
+            queue: Mutex::new(SubQueue {
+                events: VecDeque::new(),
+                overflowed: false,
+                runtime_end: None,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+            worker: Mutex::new(None),
+        });
+        // We need the real `sub_id` from `vtable.subscribe` while ensuring any event arriving
+        // concurrently inside `subscribe` already reaches the queue! So we allocate a slot first,
+        // pass `SubEventCbState` pointing to `Arc<SubShared>`, then record `sub_id` in `subs`.
+        let cb_ptr =
+            Box::into_raw(Box::new(SubEventCbState { sub: Arc::downgrade(&placeholder_sub) }));
+        let mut sub_id: LogosSubscriptionId = 0;
+        // SAFETY: `self.inner.raw` passed `check_route_handle`; `event_id` is NUL-terminated.
+        let r = unsafe {
+            let vt = &*(*self.inner.raw).vtable;
+            let sub_fn = vt.subscribe.expect("checked");
+            sub_fn(
+                self.inner.raw,
+                event_id.as_ptr(),
+                Some(sub_event_trampoline),
+                cb_ptr.cast::<c_void>(),
+                &mut sub_id,
+            )
+        };
+        if r.code != ErrorCode::Ok.raw() {
+            // SAFETY: subscribe failed so handler will never run.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r) } {
+                Ok(()) => Err(Failure::module("subscribe failed")),
+                Err(f) => Err(f),
+            };
+        }
+        placeholder_sub.sub_id.store(sub_id, Ordering::SeqCst);
+        // Start delivery worker thread now that the subscription is admitted.
+        let sub_for_loop = Arc::clone(&placeholder_sub);
+        let handle = std::thread::Builder::new()
+            .name(format!("lcn-sub-{sub_id}"))
+            .spawn(move || subscription_delivery_loop(sub_for_loop))
+            .map_err(|e| Failure::module(format!("failed to start subscription thread: {e}")))?;
+        *placeholder_sub.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        self.sub_cbs.lock().unwrap_or_else(|p| p.into_inner()).push(cb_ptr as usize);
+        self.inner
+            .subs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(sub_id, Arc::clone(&placeholder_sub));
+        Ok(Subscription { inner: placeholder_sub })
+    }
+
+    /// Subscribes to a typed [`Event`] on this route.
+    pub fn subscribe<E: Event + 'static>(
+        &self,
+        on_event: impl Fn(E) + Send + Sync + 'static,
+        on_end: Option<SubscriptionEndCallback>,
+    ) -> Result<Subscription, Failure> {
+        let cb: EventCallback = Box::new(move |bytes| {
+            if let Ok(ev) = decode_checked_response::<E>(&bytes, false) {
+                on_event(ev);
+            }
+        });
+        self.subscribe_raw(E::EVENT_ID, cb, on_end)
+    }
+
+    /// Releases this route handle explicitly (defers if called from inside its own handler).
+    pub fn release(&self) {
+        if is_in_route_handler(self.inner.id) {
+            let inner = Arc::clone(&self.inner);
+            let _ = (self.inner.handoff)(Box::new(move || {
+                inner.release_once();
+            }));
+        } else {
+            self.inner.release_once();
+        }
+    }
+}
+
+// RouteSet -------------------------------------------------------------------------------------
+
+/// One opened route returned by [`RouteSet::open_route`].
+#[derive(Debug)]
+pub struct OpenedRoute {
+    /// Route record returned by Runtime Control `establish_route`.
+    pub record: RouteRecord,
+    /// Materialized route handle (or the materialization failure for this route).
+    pub handle: Result<Route, Failure>,
+}
+
+/// Result of [`RouteSet::open_route`].
+#[derive(Debug)]
+pub struct OpenedRoutes {
+    /// Whether Runtime Control reported partial route establishment.
+    pub partial: bool,
+    /// Materialized routes in the order returned by `establish_route`.
+    pub routes: Vec<OpenedRoute>,
+}
+
+/// Per-instance consumer set managing routes, prepared calls, and Runtime Control calls
+/// (stepSDK-plan §3.5; G339, G464).
+///
+/// Closing the set (or dropping it) releases every adopted prepared call, unsubscribes every
+/// subscription, and releases every materialized route handle before `_MODULE_destroy` returns
+/// (IF l.2005).
+pub struct RouteSet {
+    rc_addr: usize,
+    releases: Arc<ReleaseSet>,
+    service: Arc<ServiceThread>,
+    handoff: HandoffFn,
+    routes: Mutex<Vec<Route>>,
+    sub_cbs_all: Mutex<Vec<Arc<Mutex<Vec<usize>>>>>,
+    closed: AtomicBool,
+}
+
+impl std::fmt::Debug for RouteSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteSet").finish()
+    }
+}
+
+impl RouteSet {
+    /// Creates a `RouteSet` over a shared-mode module's [`Services`].
+    pub fn new(services: Services) -> Result<Self, Failure> {
+        let rc = services.runtime_control();
+        // SAFETY: validating Runtime Control binding.
+        unsafe { check_runtime_control(rc)? };
+        let service = Arc::new(ServiceThread::new("routeset"));
+        let svc_ho = Arc::clone(&service);
+        let handoff: HandoffFn = Arc::new(move |t| svc_ho.post(t).is_ok());
+        Ok(RouteSet {
+            rc_addr: rc as usize,
+            releases: Arc::new(ReleaseSet::new()),
+            service,
+            handoff,
+            routes: Mutex::new(Vec::new()),
+            sub_cbs_all: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    /// Creates a `RouteSet` over a confined-mode module's [`ConfinedServices`].
+    pub fn new_confined(services: &ConfinedServices) -> Result<Self, Failure> {
+        let rc = services.runtime_control();
+        // SAFETY: validating Runtime Control binding.
+        unsafe { check_runtime_control(rc)? };
+        let poster: Poster = services.poster();
+        let service = Arc::new(ServiceThread::new("routeset-confined"));
+        let svc_ho = Arc::clone(&service);
+        let handoff: HandoffFn = Arc::new(move |t| {
+            if poster.post_internal(t) {
+                true
+            } else {
+                let _ = svc_ho;
+                false
+            }
+        });
+        Ok(RouteSet {
+            rc_addr: rc as usize,
+            releases: Arc::new(ReleaseSet::new()),
+            service,
+            handoff,
+            routes: Mutex::new(Vec::new()),
+            sub_cbs_all: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    fn rc(&self) -> *const LogosRuntimeControlBinding {
+        self.rc_addr as *const LogosRuntimeControlBinding
+    }
+
+    fn check_open(&self) -> Result<(), Failure> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Failure::new(ErrorCode::InvalidParams, "route set already closed"));
+        }
+        if is_in_rc_end_callback() {
+            return Err(Failure::new(
+                ErrorCode::NotReady,
+                "Runtime Control operation refused inside its own end callback (INTERFACE l.1480)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Synchronous raw Runtime Control call (refused on a confined module thread per §3.3).
+    pub fn call_rc_raw(&self, method: &str, params: &[u8]) -> Result<Vec<u8>, Failure> {
+        self.check_open()?;
+        if is_on_any_module_thread() {
+            return Err(Failure::new(
+                ErrorCode::NotReady,
+                "synchronous Runtime Control call refused on confined module thread",
+            ));
+        }
+        let c_method = CString::new(method)
+            .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+        // SAFETY: `self.rc()` passed `check_runtime_control`.
+        let r = unsafe {
+            let vt = &*(*self.rc()).vtable;
+            let call = vt.call.expect("checked");
+            call(
+                self.rc(),
+                c_method.as_ptr(),
+                params.as_ptr(),
+                params.len(),
+                &mut out_ptr,
+                &mut out_len,
+            )
+        };
+        if r.code != ErrorCode::Ok.raw() {
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r) } {
+                Ok(()) => Err(Failure::module("Runtime Control call failed")),
+                Err(f) => Err(f),
+            };
+        }
+        let bytes = if out_len == 0 {
+            Vec::new()
+        } else if out_ptr.is_null() {
+            return Err(Failure::module("Runtime Control call returned null buffer"));
+        } else {
+            // SAFETY: `out_ptr` has `out_len` readable bytes until `release_response`.
+            unsafe { std::slice::from_raw_parts(out_ptr, out_len) }.to_vec()
+        };
+        if !out_ptr.is_null() {
+            // SAFETY: releasing Runtime Control response buffer.
+            unsafe {
+                let vt = &*(*self.rc()).vtable;
+                let rel = vt.release_response.expect("checked");
+                rel(self.rc(), out_ptr, out_len);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Synchronous typed Runtime Control call.
+    pub fn call_rc_typed<Req: Typed, Resp: Typed>(
+        &self,
+        method: &str,
+        req: &Req,
+    ) -> Result<Resp, Failure> {
+        let req_bytes = encode_checked_request(req, false)?;
+        let resp_bytes = self.call_rc_raw(method, &req_bytes)?;
+        decode_checked_response::<Resp>(&resp_bytes, false)
+    }
+
+    /// Prepares an asynchronous raw Runtime Control call, tracked by this `RouteSet`.
+    pub fn prepare_rc_raw(
+        &self,
+        method: &str,
+        params: &[u8],
+        timeout_ms: Option<u64>,
+        on_done: impl FnOnce(RawCallResult) + Send + 'static,
+    ) -> Result<PreparedCall, Failure> {
+        self.check_open()?;
+        let c_method = CString::new(method)
+            .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        let call_id = self.releases.alloc_id();
+        let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+            call_id,
+            marked: false,
+            on_done: Some(Box::new(on_done)),
+        }));
+        let opts = LogosAsyncOptions {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncOptions>(),
+            has_timeout: timeout_ms.is_some(),
+            timeout_ms: timeout_ms.unwrap_or(0),
+        };
+        let callbacks = LogosAsyncCallbacks {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncCallbacks>(),
+            complete: Some(consumer_complete_trampoline),
+            user_data: cb_ptr.cast::<c_void>(),
+        };
+        let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
+        // SAFETY: `self.rc()` passed `check_runtime_control`.
+        let r = unsafe {
+            let vt = &*(*self.rc()).vtable;
+            let prep = vt.prepare_call.expect("checked");
+            prep(
+                self.rc(),
+                c_method.as_ptr(),
+                params.as_ptr(),
+                params.len(),
+                &opts,
+                &callbacks,
+                &mut raw_call,
+            )
+        };
+        if r.code != ErrorCode::Ok.raw() {
+            // SAFETY: `prepare_call` failed, reclaim completion box.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r) } {
+                Ok(()) => Err(Failure::module("Runtime Control prepare_call failed")),
+                Err(f) => Err(f),
+            };
+        }
+        // SAFETY: validating returned `raw_call`.
+        if let Err(f) = unsafe { check_async_call_vtable(&raw_call) } {
+            // SAFETY: malformed handle, reclaim completion box.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            return Err(f);
+        }
+        self.releases.register_call(call_id, raw_call);
+        Ok(PreparedCall {
+            inner: Arc::new(PreparedCallInner {
+                call_id,
+                releases: Arc::clone(&self.releases),
+                handoff: Arc::clone(&self.handoff),
+                submitted: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    /// Prepares an asynchronous typed Runtime Control call.
+    pub fn prepare_rc_typed<Req: Typed, Resp: Typed + 'static>(
+        &self,
+        method: &str,
+        req: &Req,
+        timeout_ms: Option<u64>,
+        on_done: impl FnOnce(Result<Resp, Failure>) + Send + 'static,
+    ) -> Result<PreparedCall, Failure> {
+        let req_bytes = encode_checked_request(req, false)?;
+        self.prepare_rc_raw(method, &req_bytes, timeout_ms, move |raw| {
+            let decoded = match raw {
+                Ok(b) => decode_checked_response::<Resp>(&b, false),
+                Err(f) => Err(f),
+            };
+            on_done(decoded);
+        })
+    }
+
+    /// Materializes a ready route by its Runtime Control `route_id` and installs `observe_end` and
+    /// `observe_subscription_end`.
+    pub fn materialize(
+        &self,
+        route_id: &str,
+        contract_root: [u8; 32],
+        schema_cbor: &[u8],
+        on_route_end: Option<RouteEndCallback>,
+    ) -> Result<Route, Failure> {
+        self.check_open()?;
+        if schema_cbor.is_empty() {
+            return Err(Failure::new(ErrorCode::InvalidParams, "an empty schema"));
+        }
+        let c_route = CString::new(route_id)
+            .map_err(|_| Failure::new(ErrorCode::InvalidParams, "route_id contains NUL"))?;
+        let mut raw = LogosRouteHandle { vtable: std::ptr::null(), state: std::ptr::null_mut() };
+        // SAFETY: `self.rc()` passed `check_runtime_control`.
+        let r = unsafe {
+            let vt = &*(*self.rc()).vtable;
+            let mat = vt.materialize_route.expect("checked");
+            mat(
+                self.rc(),
+                c_route.as_ptr(),
+                &contract_root,
+                schema_cbor.as_ptr(),
+                schema_cbor.len(),
+                &mut raw,
+            )
+        };
+        if r.code != ErrorCode::Ok.raw() {
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r) } {
+                Ok(()) => Err(Failure::module("materialize_route failed")),
+                Err(f) => Err(f),
+            };
+        }
+        // SAFETY: validating returned route handle.
+        unsafe { check_route_handle(&raw)? };
+
+        let id = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+        let raw_ptr = Box::into_raw(Box::new(raw));
+        let inner = Arc::new(RouteInner {
+            id,
+            raw: raw_ptr,
+            released: AtomicBool::new(false),
+            releases: Arc::clone(&self.releases),
+            handoff: Arc::clone(&self.handoff),
+            on_end: on_route_end,
+            subs: Mutex::new(HashMap::new()),
+            cb_state: Mutex::new(None),
+        });
+        let cb_state_ptr =
+            Box::into_raw(Box::new(RouteCbState { route_id: id, inner: Arc::downgrade(&inner) }));
+        *inner.cb_state.lock().unwrap_or_else(|p| p.into_inner()) = Some(cb_state_ptr as usize);
+
+        // Register `observe_end` and `observe_subscription_end` right away (IF §2.5, §2.8).
+        // SAFETY: `raw_ptr` passed `check_route_handle`; `cb_state_ptr` lives until `release`.
+        let r_end = unsafe {
+            let vt = &*(*raw_ptr).vtable;
+            let obs = vt.observe_end.expect("checked");
+            obs(raw_ptr, Some(route_end_trampoline), cb_state_ptr.cast::<c_void>())
+        };
+        if r_end.code != ErrorCode::Ok.raw() {
+            inner.release_once();
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r_end) } {
+                Ok(()) => Err(Failure::module("observe_end failed")),
+                Err(f) => Err(f),
+            };
+        }
+        // SAFETY: `raw_ptr` passed `check_route_handle`.
+        let r_sub = unsafe {
+            let vt = &*(*raw_ptr).vtable;
+            let obs = vt.observe_subscription_end.expect("checked");
+            obs(raw_ptr, Some(route_sub_end_trampoline), cb_state_ptr.cast::<c_void>())
+        };
+        if r_sub.code != ErrorCode::Ok.raw() {
+            inner.release_once();
+            // SAFETY: reading returned status.
+            return match unsafe { read_status(r_sub) } {
+                Ok(()) => Err(Failure::module("observe_subscription_end failed")),
+                Err(f) => Err(f),
+            };
+        }
+
+        let sub_cbs = Arc::new(Mutex::new(Vec::new()));
+        let route = Route { inner, sub_cbs: Arc::clone(&sub_cbs) };
+        self.routes.lock().unwrap_or_else(|p| p.into_inner()).push(route.clone());
+        self.sub_cbs_all.lock().unwrap_or_else(|p| p.into_inner()).push(sub_cbs);
+        Ok(route)
+    }
+
+    /// Establishes and materializes routes to `contract_root` via Runtime Control
+    /// `establish_route` + `materialize_route` (RUNTIME §9.3).
+    pub fn open_route(
+        &self,
+        contract_root: [u8; 32],
+        schema_cbor: &[u8],
+        cardinality: ProviderRequirementCardinality,
+        on_route_end: Option<RouteEndCallback>,
+    ) -> Result<OpenedRoutes, Failure> {
+        self.check_open()?;
+        let req = EstablishRouteRequest {
+            access: RouteAccess { methods: None, publish_events: None, subscribe_events: None },
+            cardinality,
+            contract: SchemaCommitment { schema_root: contract_root },
+            provider: None,
+            request_key: fresh_request_key(),
+        };
+        let resp: EstablishRouteResponse = self.call_rc_typed("establish_route", &req)?;
+        if !resp.continuations.is_empty() {
+            return Err(Failure::module(
+                "establish_route returned continuations to a module's own binding (RUNTIME l.3020)",
+            ));
+        }
+        for rec in &resp.routes {
+            if rec.state != RouteState::Ready {
+                return Err(Failure::module(format!(
+                    "establish_route returned route {} in non-ready state",
+                    rec.route.0.as_str()
+                )));
+            }
+        }
+        let shared_end: Option<Arc<RouteEndCallback>> = on_route_end.map(Arc::new);
+        let mut opened = OpenedRoutes { partial: resp.partial, routes: Vec::new() };
+        for mut rec in resp.routes {
+            let cb: Option<RouteEndCallback> = shared_end.as_ref().map(|arc| {
+                let a = Arc::clone(arc);
+                Box::new(move |code| a(code)) as RouteEndCallback
+            });
+            let handle = self.materialize(rec.route.0.as_str(), contract_root, schema_cbor, cb);
+            rec.invocation = None;
+            opened.routes.push(OpenedRoute { record: rec, handle });
+        }
+        Ok(opened)
+    }
+
+    /// Renews a route by its `route_id` via Runtime Control `renew_route`.
+    pub fn renew_route(&self, route_id: &str) -> Result<RouteRecord, Failure> {
+        self.check_open()?;
+        let rid = RouteId(
+            BoundedText::<1, 128>::new(route_id)
+                .map_err(|_| Failure::new(ErrorCode::InvalidParams, "invalid route_id"))?,
+        );
+        let req = RenewRouteRequest { request_key: fresh_request_key(), route: rid };
+        let resp: RenewRouteResponse = self.call_rc_typed("renew_route", &req)?;
+        Ok(resp.route)
+    }
+
+    /// Closes a route by its `route_id` via Runtime Control `close_route`.
+    pub fn close_route(
+        &self,
+        route_id: &str,
+        reason: Option<&str>,
+    ) -> Result<CloseRouteResponse, Failure> {
+        self.check_open()?;
+        let rid = RouteId(
+            BoundedText::<1, 128>::new(route_id)
+                .map_err(|_| Failure::new(ErrorCode::InvalidParams, "invalid route_id"))?,
+        );
+        let reason_opt = match reason {
+            Some(s) => Some(Reason(
+                BoundedText::<0, 512>::new(s)
+                    .map_err(|_| Failure::new(ErrorCode::InvalidParams, "invalid reason"))?,
+            )),
+            None => None,
+        };
+        let req = CloseRouteRequest { reason: reason_opt, route: rid };
+        self.call_rc_typed("close_route", &req)
+    }
+
+    /// Releases every prepared call, unsubscribes every subscription, releases every route handle,
+    /// and joins the service thread before returning (IF l.2005). Idempotent.
+    pub fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // 1. Drain handed-off releases on service thread, then sweep remaining prepared calls.
+        self.service.shutdown_and_join();
+        self.releases.sweep();
+        // 2. Release every materialized route handle (each unsubscribes its subscriptions first
+        //    and waits for running handlers & end callbacks).
+        let routes: Vec<Route> = {
+            let mut g = self.routes.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *g)
+        };
+        for r in routes {
+            r.inner.release_once();
+        }
+        // 3. Now that all routes have finished `vtable.release`, free every `SubEventCbState`.
+        let cb_lists: Vec<Arc<Mutex<Vec<usize>>>> = {
+            let mut g = self.sub_cbs_all.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *g)
+        };
+        for list in cb_lists {
+            let addrs: Vec<usize> = {
+                let mut g = list.lock().unwrap_or_else(|p| p.into_inner());
+                std::mem::take(&mut *g)
+            };
+            for addr in addrs {
+                // SAFETY: allocated by `Box::into_raw(Box::new(SubEventCbState))` and unreachable
+                // now that `vtable.release` has returned for every route.
+                unsafe { drop(Box::from_raw(addr as *mut SubEventCbState)) };
+            }
+        }
+    }
+}
+
+impl Drop for RouteSet {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn release_cases_1_to_4_work_without_deadlock_or_leak() {
+        static IN_COMPLETION_RELEASED: AtomicBool = AtomicBool::new(false);
+        static RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static CANCEL_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static SUBMIT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+        struct MockCall {
+            cb: LogosAsyncCallbacks,
+            complete_inline_on_submit: bool,
+        }
+
+        unsafe extern "C" fn m_submit(call: *mut LogosAsyncCall) {
+            SUBMIT_COUNT.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: mock state allocated in `prepare_mock`.
+            let mc = unsafe { &*(*call).state.cast::<MockCall>() };
+            if mc.complete_inline_on_submit {
+                if let Some(f) = mc.cb.complete {
+                    let payload = [0xA0u8];
+                    // SAFETY: invoking completion callback with empty owner.
+                    unsafe {
+                        f(
+                            mc.cb.user_data,
+                            LogosResult::OK,
+                            payload.as_ptr(),
+                            payload.len(),
+                            LogosResponseOwner::EMPTY,
+                        );
+                    }
+                }
+            }
+        }
+
+        unsafe extern "C" fn m_cancel(_: *mut LogosAsyncCall) {
+            CANCEL_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn m_release(call: *mut LogosAsyncCall) {
+            // Case 1 witness: release MUST NEVER run while inside its own completion callback!
+            if crate::service::is_in_completion(1) {
+                IN_COMPLETION_RELEASED.store(true, Ordering::SeqCst);
+            }
+            RELEASE_COUNT.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: freeing mock state once.
+            unsafe { drop(Box::from_raw((*call).state.cast::<MockCall>())) };
+        }
+
+        static M_VT: LogosAsyncCallVtable = LogosAsyncCallVtable {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncCallVtable>(),
+            submit: Some(m_submit),
+            cancel: Some(m_cancel),
+            release: Some(m_release),
+        };
+
+        IN_COMPLETION_RELEASED.store(false, Ordering::SeqCst);
+        RELEASE_COUNT.store(0, Ordering::SeqCst);
+        CANCEL_COUNT.store(0, Ordering::SeqCst);
+        SUBMIT_COUNT.store(0, Ordering::SeqCst);
+
+        let svc = Arc::new(ServiceThread::new("cases"));
+        let rels = Arc::new(ReleaseSet::new());
+        let svc_ho = Arc::clone(&svc);
+        let ho: HandoffFn = Arc::new(move |t| svc_ho.post(t).is_ok());
+
+        // Case 1: drop/release inside completion callback (simulating in-place-polling executor!).
+        let holder: Arc<Mutex<Option<PreparedCall>>> = Arc::new(Mutex::new(None));
+        let holder_cb = Arc::clone(&holder);
+        let id1 = rels.alloc_id();
+        let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+            call_id: id1,
+            marked: false,
+            on_done: Some(Box::new(move |_res| {
+                // Dropping the PreparedCall INSIDE its own completion must hand off release!
+                let _ = holder_cb.lock().unwrap().take();
+            })),
+        }));
+        let raw1 = LogosAsyncCall {
+            vtable: &M_VT,
+            state: Box::into_raw(Box::new(MockCall {
+                cb: LogosAsyncCallbacks {
+                    abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+                    struct_size: size_of::<LogosAsyncCallbacks>(),
+                    complete: Some(consumer_complete_trampoline),
+                    user_data: cb_ptr.cast::<c_void>(),
+                },
+                complete_inline_on_submit: true,
+            }))
+            .cast::<c_void>(),
+        };
+        rels.register_call(id1, raw1);
+        let pc1 = PreparedCall {
+            inner: Arc::new(PreparedCallInner {
+                call_id: id1,
+                releases: Arc::clone(&rels),
+                handoff: Arc::clone(&ho),
+                submitted: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+            }),
+        };
+        *holder.lock().unwrap() = Some(pc1);
+        // Submit (triggers inline completion -> drops PreparedCall inside completion -> hands off!).
+        rels.submit_id(id1);
+
+        // Case 3 & 4: forgotten call + cancel -> swept cleanly by `ReleaseSet::sweep()`.
+        let id2 = rels.alloc_id();
+        let raw2 = LogosAsyncCall {
+            vtable: &M_VT,
+            state: Box::into_raw(Box::new(MockCall {
+                cb: LogosAsyncCallbacks {
+                    abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+                    struct_size: size_of::<LogosAsyncCallbacks>(),
+                    complete: None,
+                    user_data: std::ptr::null_mut(),
+                },
+                complete_inline_on_submit: false,
+            }))
+            .cast::<c_void>(),
+        };
+        rels.register_call(id2, raw2);
+        let pc2 = PreparedCall {
+            inner: Arc::new(PreparedCallInner {
+                call_id: id2,
+                releases: Arc::clone(&rels),
+                handoff: Arc::clone(&ho),
+                submitted: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+            }),
+        };
+        pc2.cancel();
+        std::mem::forget(pc2);
+
+        svc.shutdown_and_join();
+        rels.sweep();
+
+        assert!(
+            !IN_COMPLETION_RELEASED.load(Ordering::SeqCst),
+            "Case 1 violated: released inside completion"
+        );
+        assert_eq!(
+            RELEASE_COUNT.load(Ordering::SeqCst),
+            2,
+            "both Case 1 and Case 3 calls must be released"
+        );
+        assert_eq!(CANCEL_COUNT.load(Ordering::SeqCst), 1);
+    }
+}

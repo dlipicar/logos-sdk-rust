@@ -267,3 +267,63 @@ pub mod tuner_module_module;
 #[rustfmt::skip]
 #[path = "../../goldens/rendered/tuner_module/tuner_module_provider.rs"]
 pub mod tuner_module_provider;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/beacon_module/beacon_module_client.rs"]
+pub mod beacon_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/conform_probe_module/conform_probe_module_client.rs"]
+pub mod conform_probe_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/coverage_module/coverage_module_client.rs"]
+pub mod coverage_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/fetch_fake_module/fetch_fake_module_client.rs"]
+pub mod fetch_fake_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/gauge_module/gauge_module_client.rs"]
+pub mod gauge_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/idle_module/idle_module_client.rs"]
+pub mod idle_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/ledger_module/ledger_module_client.rs"]
+pub mod ledger_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/logos_runtime_control/logos_runtime_control_client.rs"]
+pub mod logos_runtime_control_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/meter_module/meter_module_client.rs"]
+pub mod meter_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/metrics_only_module/metrics_only_module_client.rs"]
+pub mod metrics_only_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/quiet_module/quiet_module_client.rs"]
+pub mod quiet_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/sensor_module/sensor_module_client.rs"]
+pub mod sensor_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/shapes_module/shapes_module_client.rs"]
+pub mod shapes_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/tally_module/tally_module_client.rs"]
+pub mod tally_module_client;
+
+#[rustfmt::skip]
+#[path = "../../goldens/rendered/tuner_module/tuner_module_client.rs"]
+pub mod tuner_module_client;

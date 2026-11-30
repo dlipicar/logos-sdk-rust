@@ -17,6 +17,7 @@ members = [
     "tests/modules/idle-module",
     "tests/modules/coverage-module",
     "tests/modules/conform-probe-module",
+    "tests/modules/watch-module",
 ]
 
 [workspace.package]
