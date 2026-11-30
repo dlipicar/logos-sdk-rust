@@ -17,11 +17,11 @@
 
 import std/[os, strutils, tables]
 import results
-import logos_sdk/base/wipe
-import logos_sdk/cbor/[decode, encode, value]
-import logos_sdk/codegen/[describe, describeh]
-import logos_sdk/commitment/[choice, construct, schema]
-import logos_sdk/iface/accept
+import logos_sdk_common/base/wipe
+import logos_sdk_common/cbor/[decode, encode, value]
+import logos_sdk_common/codegen/[describe, describeh]
+import logos_sdk_common/commitment/[choice, construct, schema]
+import logos_sdk_common/iface/accept
 
 proc bytesOf(s: string): seq[byte] =
   result = newSeq[byte](s.len)

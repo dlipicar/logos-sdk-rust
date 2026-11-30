@@ -8,7 +8,7 @@
 
 import std/[os, strutils]
 import results
-import logos_sdk/cbor/[decode, encode]
+import logos_sdk_common/cbor/[decode, encode]
 
 proc hexOf(data: openArray[byte]): string =
   result = newStringOfCap(data.len * 2)

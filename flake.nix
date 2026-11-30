@@ -5,14 +5,12 @@
   description = "logos-sdk-rust: the Rust SDK for Logos modules";
 
   inputs = {
-    # Core at SDK-1's 159ee44 (planning, for R2): logos_types.h, the oracle vectors, the
-    # packaged descriptions and `lcn-gen describe`, and the Nim kit's decoder and validator for
-    # the differential runs. Moved only on planning's word; re-pinned to logos-sdk-nim after the
-    # lift (L-1). On framework.lan it is passed with --override-input from the clone in
-    # ~/validate.
-    logos-core-nim.url = "git+file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim?ref=sdk-1&rev=159ee4446c915bfdc34c2f9f39e761c2a8fd6c77";
-    # [L-1] The same nixpkgs as core.
-    nixpkgs.follows = "logos-core-nim/nixpkgs";
+    # Language-neutral SDK common package (dlipicar/logos-sdk-common): logos_types.h, the oracle
+    # vectors, the packaged descriptions, canonical export lists, `lcn-common describe`, and the
+    # reference decoder and validator for the differential runs.
+    logos-sdk-common.url = "github:dlipicar/logos-sdk-common";
+    # [L-1] The same nixpkgs as logos-sdk-common.
+    nixpkgs.follows = "logos-sdk-common/nixpkgs";
     # The revision N-3 and the SDK-0 spikes pinned.
     rust-overlay = {
       url = "github:oxalica/rust-overlay/8bbfc858c7b85f5e6ed6d6cc201ffcee1bb08a9b";
@@ -25,7 +23,7 @@
       self,
       nixpkgs,
       rust-overlay,
-      logos-core-nim,
+      logos-sdk-common,
     }:
     let
       inherit (nixpkgs) lib;
@@ -69,14 +67,14 @@
             ];
           };
 
-          core = logos-core-nim;
-          coreRev = "159ee44";
-          header = "${core}/sdk/src/logos_sdk/testing/generated";
-          vectors = "${core}/sdk/tests/vectors/cbor/decode.json";
-          lcnGen = core.packages.${system}.lcn-gen;
+          common = logos-sdk-common;
+          commonRev = common.shortRev or "dirty";
+          header = "${common}/logos_sdk_common/testing/generated";
+          vectors = "${common}/tests/vectors/cbor/decode.json";
+          lcnCommon = common.packages.${system}.lcn-common;
 
           # [stepSDK-plan §7.1 R2] Every packaged description, as tests/goldens/stems.txt lists
-          # them: the golden's header stem and the description's path in core.
+          # them: the golden's header stem and the description's path in logos-sdk-common.
           stems = map (
             line:
             let
@@ -104,23 +102,24 @@
             "tuner_module"
           ];
 
-          # Every description by its stem, `<stem>.lcnbd`, as core commits it; the format's own
-          # (G602) among them.
+          # Every description by its stem, `<stem>.lcnbd`, as logos-sdk-common commits it; the
+          # format's own (G602) among them.
           descriptions = pkgs.runCommand "logos-sdk-rust-descriptions" { } (
             "mkdir -p $out\n"
-            + lib.concatMapStrings (s: "cp ${core}/${s.path} $out/${s.stem}.lcnbd\n") stems
+            + lib.concatMapStrings (s: "cp ${common}/${s.path} $out/${s.stem}.lcnbd\n") stems
           );
 
-          # R2's Nim side: the contract headers and the kit's validator verdicts
-          # (nix/desc_tools.nim), built inside core's lcn-gen derivation as the decoder's are.
-          descTools = lcnGen.overrideAttrs (old: {
+          # R2's Nim side: the contract headers and the reference validator verdicts
+          # (nix/desc_tools.nim), built inside logos-sdk-common's lcn-common derivation as the
+          # decoder's are.
+          descTools = lcnCommon.overrideAttrs (old: {
             pname = "logos-sdk-rust-desc-tools";
             postUnpack = (old.postUnpack or "") + ''
-              cp ${./nix/desc_tools.nim} $sourceRoot/sdk/src/desc_tools.nim
+              cp ${./nix/desc_tools.nim} $sourceRoot/desc_tools.nim
             '';
             buildPhase = ''
               runHook preBuild
-              nim c -d:release --outdir:build/bin sdk/src/desc_tools.nim
+              nim c -d:release --outdir:build/bin desc_tools.nim
               runHook postBuild
             '';
             installPhase = "install -Dm755 build/bin/desc_tools $out/bin/desc_tools";
@@ -219,12 +218,13 @@
 
           # [stepSDK-plan §7.1 R2] The committed output is what the renderer writes, the
           # generated reader renders itself (G602's fixpoint), the SDK's common description is
-          # core's, every description is current, and each module's export lists are the kit's.
+          # logos-sdk-common's, every description is current, and each module's export lists match
+          # logos-sdk-common's canonical language-neutral export lists (fail-closed).
           goldensCurrent = pkgs.runCommand "logos-sdk-rust-goldens-current" { } ''
             r=${rendered}
             same() { if diff -r "$1" "$2" > d.txt; then echo "ok   $3"; else echo "FAIL $3"; head -40 d.txt; fi; }
             {
-              echo "== core ${coreRev}; lcn-gen: $(${lcnGen}/bin/lcn-gen --version)"
+              echo "== common ${commonRev}; lcn-common: $(${lcnCommon}/bin/lcn-common --version)"
               same $r/goldens ${./tests/goldens/rendered} "every golden is what the renderer writes"
               same $r/sdk-path ${./tests/sdk-path/rendered} "the --sdk-path golden"
               same $r/sdk/logos_types.rs ${./crates/logos-sdk/src/generated/logos_types.rs} \
@@ -233,9 +233,9 @@
                 ${./crates/logos-sdk-gen/src/generated/lcn_NS_description_types.rs} \
                 "the description reader renders itself (G602)"
               same ${./crates/logos-sdk/src/generated/logos_common.lcnbd} \
-                ${core}/sdk/src/logos_sdk/codegen/logos_common.lcnbd "the SDK ships core's common description"
+                ${common}/logos_sdk_common/codegen/logos_common.lcnbd "the SDK ships logos-sdk-common's common description"
               for f in ${descriptions}/*.lcnbd; do
-                if ${lcnGen}/bin/lcn-gen describe --check:$f > c.txt 2>&1; then
+                if ${lcnCommon}/bin/lcn-common describe --check:$f > c.txt 2>&1; then
                   echo "ok   $(basename $f) is a current description"
                 else echo "FAIL $(basename $f)"; cat c.txt; fi
               done
@@ -243,18 +243,15 @@
                 b:
                 let
                   s = lib.findFirst (x: x.stem == b) null stems;
-                  kit = "${core}/${dirOf s.path}/${b}_kit";
+                  canonical = "${common}/${dirOf s.path}/${b}";
                 in
                 ''
-                  if [ -e ${kit}.exports ]; then
-                    # The kit's lists, less the `_MODULE_async_api` the description names apart
-                    # (`binding.async_api`): the format leaves that symbol to the SDK.
-                    a=$(${descTools}/bin/desc_tools binding ${descriptions}/${b}.lcnbd | sed -n 's/^async //p')
-                    same <(tail -n +2 ${kit}.exports | grep -vxF "_$a") <(tail -n +2 $r/goldens/${b}/${b}.exports) \
-                      "${b}.exports: the kit's symbols, less its async_api"
-                    same <(tail -n +2 ${kit}.map | grep -vxF "    $a;") <(tail -n +2 $r/goldens/${b}/${b}.map) \
-                      "${b}.map: the kit's symbols, less its async_api"
-                  fi
+                  test -e ${canonical}.exports || { echo "FAIL ${b}.exports missing in logos-sdk-common"; }
+                  test -e ${canonical}.map || { echo "FAIL ${b}.map missing in logos-sdk-common"; }
+                  same <(tail -n +2 ${canonical}.exports) <(tail -n +2 $r/goldens/${b}/${b}.exports) \
+                    "${b}.exports: matches logos-sdk-common's canonical symbols"
+                  same <(tail -n +2 ${canonical}.map) <(tail -n +2 $r/goldens/${b}/${b}.map) \
+                    "${b}.map: matches logos-sdk-common's canonical symbols"
                 ''
               ) bindings}
             } 2>&1 | tee report.txt
@@ -264,16 +261,16 @@
           '';
 
           # [stepSDK-plan §6.4] Each golden's C probe, compiled against the contract header
-          # the description describes (desc_tools headers; core's logos_types.h for the common
-          # schema), prints what its Rust probe prints.
+          # the description describes (desc_tools headers; logos-sdk-common's logos_types.h for the
+          # common schema), prints what its Rust probe prints.
           goldenLayout =
             version:
             pkgs.runCommandCC "logos-sdk-rust-golden-layout-${version}" { } (
               ''
                 b=${built.${version}}/bin/sdk-checks
-                inc="-I${header} -I${core}/sdk/tests/generated -I${core}/sdk/src/logos_sdk/contracts/generated -I${core}/sdk/src/logos_sdk/kit"
+                inc="-I${header} -I${common}/tests/generated -I${common}/logos_sdk_common/contracts/generated -I${common}/logos_sdk_common/contracts"
                 {
-                echo "== cc: $(cc --version | head -1); rustc ${version}; core ${coreRev}"
+                echo "== cc: $(cc --version | head -1); rustc ${version}; common ${commonRev}"
               ''
               + lib.concatMapStrings (s: ''
                 mkdir -p h/${s.stem}
@@ -328,7 +325,7 @@
                 listed() { sed -n 's/^    \(.*\);$/\1/p' "$@"; }
                 cc -std=c11 -Wall -Werror -I${header} -o host ${./tests/c/exports_host.c} ${lib.optionalString (!darwin) "-ldl"}
                 {
-                echo "== rustc ${version}; core ${coreRev}"
+                echo "== rustc ${version}; common ${commonRev}"
                 ${symbols "$lib/libgoldens${dylib}"} | sort > cdylib.txt
                 listed ${lib.concatMapStringsSep " " (b: "$g/${b}/${b}.map") bindings} | sort > want.txt
                 if diff want.txt cdylib.txt > d.txt; then
@@ -368,7 +365,7 @@
             ${descTools}/bin/desc_tools verdicts inputs.txt > kit.txt
             rt=0; $b val-run inputs.txt > ours.txt 2> roundtrip.txt || rt=$?
             {
-              echo "== seed ${valSeed}, ${valPer} per declaration; the kit's validator at core ${coreRev}"
+              echo "== seed ${valSeed}, ${valPer} per declaration; the reference validator at common ${commonRev}"
               $b val-compare inputs.txt ours.txt kit.txt
               cat roundtrip.txt
               if [ $rt = 0 ]; then echo "ok   every value the schema accepts round-trips"; else echo "FAIL round trips"; fi
@@ -409,15 +406,15 @@
             cp report.txt $out/
           '';
 
-          # The Nim kit's verdicts, from its own decoder inside core's lcn-gen derivation.
-          kitVerdicts = core.packages.${system}.lcn-gen.overrideAttrs (old: {
+          # The reference decoder's verdicts, built inside logos-sdk-common's lcn-common derivation.
+          kitVerdicts = lcnCommon.overrideAttrs (old: {
             pname = "logos-sdk-rust-kit-verdicts";
             postUnpack = (old.postUnpack or "") + ''
-              cp ${./nix/cbor_verdicts.nim} $sourceRoot/sdk/src/cbor_verdicts.nim
+              cp ${./nix/cbor_verdicts.nim} $sourceRoot/cbor_verdicts.nim
             '';
             buildPhase = ''
               runHook preBuild
-              nim c -d:release --outdir:build/bin sdk/src/cbor_verdicts.nim
+              nim c -d:release --outdir:build/bin cbor_verdicts.nim
               runHook postBuild
             '';
             installPhase = "install -Dm755 build/bin/cbor_verdicts $out/bin/cbor_verdicts";
