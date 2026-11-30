@@ -410,173 +410,179 @@ def main() -> int:
         return hashes[path]
 
     # ------------------------------------------------------------------
-    # 1. Rust providers (meter shared + sensor confined+async) in both placements
+    # 1. Providers (meter shared + sensor confined+async) in both placements
     # ------------------------------------------------------------------
-    for hosted in (False, True):
-        mode = "hosted_dynamic" if hosted else "direct_dynamic"
+    provider_sets = [("Rust", rust_meter, rust_sensor, rust_probe)]
+    if args.cpp_meter and args.cpp_sensor and args.cpp_probe:
+        provider_sets.append(("C++", args.cpp_meter, args.cpp_sensor, args.cpp_probe))
 
-        def _providers(hosted: bool = hosted) -> None:
-            s = DaemonSession(args.logosd, args.logosctl, args.keep_on_fail)
-            failed = True
-            try:
-                s.init(
-                    modules=[
-                        app_module("meter-1", "meter_module", rust_meter, h(rust_meter), contracts["meter"], hosted=hosted),
-                        app_module("sensor-1", "sensor_module", rust_sensor, h(rust_sensor), contracts["sensor"], hosted=hosted),
-                    ],
-                    policy_rules=[
-                        allow_cli_provider(meter_root),
-                        allow_cli_provider(sensor_primary),
-                        allow_cli_provider(sensor_metrics_root),
-                        allow_publish("meter-1", meter_root),
-                    ],
-                )
-                s.start()
-                assert s.ctl("module", "start", "meter_module", "--instance", "meter-1").returncode == 0
-                assert s.ctl("module", "wait", "meter_module", "--instance", "meter-1").returncode == 0
-                assert s.ctl("module", "start", "sensor_module", "--instance", "sensor-1").returncode == 0
-                assert s.ctl("module", "wait", "sensor_module", "--instance", "sensor-1").returncode == 0
+    for lang, m_lib, s_lib, _ in provider_sets:
+        for hosted in (False, True):
+            mode = "hosted_dynamic" if hosted else "direct_dynamic"
 
-                code, desc = s.ctl_json("describe", "meter_module")
-                assert code == 0 and desc["status"] == "ok", desc
-                assert desc["result"]["selected"] == meter_root, desc
+            def _providers(hosted: bool = hosted, m_lib: str = m_lib, s_lib: str = s_lib) -> None:
+                s = DaemonSession(args.logosd, args.logosctl, args.keep_on_fail)
+                failed = True
+                try:
+                    s.init(
+                        modules=[
+                            app_module("meter-1", "meter_module", m_lib, h(m_lib), contracts["meter"], hosted=hosted),
+                            app_module("sensor-1", "sensor_module", s_lib, h(s_lib), contracts["sensor"], hosted=hosted),
+                        ],
+                        policy_rules=[
+                            allow_cli_provider(meter_root),
+                            allow_cli_provider(sensor_primary),
+                            allow_cli_provider(sensor_metrics_root),
+                            allow_publish("meter-1", meter_root),
+                        ],
+                    )
+                    s.start()
+                    assert s.ctl("module", "start", "meter_module", "--instance", "meter-1").returncode == 0
+                    assert s.ctl("module", "wait", "meter_module", "--instance", "meter-1").returncode == 0
+                    assert s.ctl("module", "start", "sensor_module", "--instance", "sensor-1").returncode == 0
+                    assert s.ctl("module", "wait", "sensor_module", "--instance", "sensor-1").returncode == 0
 
-                code, res = s.ctl_json("call", "meter_module", "read", "channel=7")
-                assert code == 0 and res["result"]["label"] == "ch7" and res["result"]["reading"]["value"] == 70, res
+                    code, desc = s.ctl_json("describe", "meter_module")
+                    assert code == 0 and desc["status"] == "ok", desc
+                    assert desc["result"]["selected"] == meter_root, desc
 
-                # Declared error channel 13 -> exit 5
-                code, err = s.ctl_json("call", "meter_module", "read", "channel=13")
-                assert code == 5 and err["status"] == "error", (code, err)
+                    code, res = s.ctl_json("call", "meter_module", "read", "channel=7")
+                    assert code == 0 and res["result"]["label"] == "ch7" and res["result"]["reading"]["value"] == 70, res
 
-                # Confined + async sensor_module: snapshot -> configure -> snapshot
-                code, snap0 = s.ctl_json("call", "sensor_module", "--contract", sensor_metrics_root, "snapshot")
-                assert code == 0 and snap0["result"]["count"] == 0, (code, snap0)
-                code, cfg = s.ctl_json(
-                    "call",
-                    "sensor_module",
-                    "configure",
-                    "--request",
-                    '{"settings":{"kind":"sensor","limit":42}}',
-                )
-                assert code == 0 and cfg["status"] == "ok", (code, cfg)
-                code, snap1 = s.ctl_json("call", "sensor_module", "--contract", sensor_metrics_root, "snapshot")
-                assert code == 0 and snap1["result"]["count"] == 1, (code, snap1)
+                    # Declared error channel 13 -> exit 5
+                    code, err = s.ctl_json("call", "meter_module", "read", "channel=13")
+                    assert code == 5 and err["status"] == "error", (code, err)
 
-                assert s.ctl("module", "stop", "meter_module", "--instance", "meter-1").returncode == 0
-                assert s.ctl("module", "stop", "sensor_module", "--instance", "sensor-1").returncode == 0
-                s.wait_state("meter-1", {"loaded", "unloaded"})
-                s.wait_state("sensor-1", {"loaded", "unloaded"})
-                s.stop(expect_ok=True)
-                failed = False
-            finally:
-                s.cleanup(failed)
+                    # Confined + async sensor_module: snapshot -> configure -> snapshot
+                    code, snap0 = s.ctl_json("call", "sensor_module", "--contract", sensor_metrics_root, "snapshot")
+                    assert code == 0 and snap0["result"]["count"] == 0, (code, snap0)
+                    code, cfg = s.ctl_json(
+                        "call",
+                        "sensor_module",
+                        "configure",
+                        "--request",
+                        '{"settings":{"kind":"sensor","limit":42}}',
+                    )
+                    assert code == 0 and cfg["status"] == "ok", (code, cfg)
+                    code, snap1 = s.ctl_json("call", "sensor_module", "--contract", sensor_metrics_root, "snapshot")
+                    assert code == 0 and snap1["result"]["count"] == 1, (code, snap1)
 
-        run_case(f"Rust providers (meter + confined sensor) [{mode}]", _providers)
+                    assert s.ctl("module", "stop", "meter_module", "--instance", "meter-1").returncode == 0
+                    assert s.ctl("module", "stop", "sensor_module", "--instance", "sensor-1").returncode == 0
+                    s.wait_state("meter-1", {"loaded", "unloaded"})
+                    s.wait_state("sensor-1", {"loaded", "unloaded"})
+                    s.stop(expect_ok=True)
+                    failed = False
+                finally:
+                    s.cleanup(failed)
+
+            run_case(f"{lang} providers (meter + confined sensor) [{mode}]", _providers)
 
     # ------------------------------------------------------------------
-    # 2. Panic policy against the real logos-core-nim engine (Fable R8)
+    # 2. Panic / exception policy against the real logos-core-nim engine (Fable R8)
     # ------------------------------------------------------------------
-    for hosted in (False, True):
-        mode = "hosted_dynamic" if hosted else "direct_dynamic"
+    for lang, m_lib, _, p_lib in provider_sets:
+        for hosted in (False, True):
+            mode = "hosted_dynamic" if hosted else "direct_dynamic"
 
-        def _panic_disabled(hosted: bool = hosted) -> None:
-            s = DaemonSession(args.logosd, args.logosctl, args.keep_on_fail)
-            failed = True
-            try:
-                s.init(
-                    modules=[
-                        app_module("probe-1", "conform_probe_module", rust_probe, h(rust_probe), contracts["probe"], hosted=hosted),
-                        app_module("meter-1", "meter_module", rust_meter, h(rust_meter), contracts["meter"], hosted=False),
-                    ],
-                    policy_rules=[
-                        allow_cli_provider(probe_root),
-                        allow_cli_provider(meter_root),
-                    ],
-                    orchestration={"restart": {"kind": "disabled"}},
-                )
-                s.start()
-                assert s.ctl("module", "start", "conform_probe_module", "--instance", "probe-1").returncode == 0
-                assert s.ctl("module", "wait", "conform_probe_module", "--instance", "probe-1").returncode == 0
-                assert s.ctl("module", "start", "meter_module", "--instance", "meter-1").returncode == 0
-                assert s.ctl("module", "wait", "meter_module", "--instance", "meter-1").returncode == 0
+            def _panic_disabled(hosted: bool = hosted, m_lib: str = m_lib, p_lib: str = p_lib) -> None:
+                s = DaemonSession(args.logosd, args.logosctl, args.keep_on_fail)
+                failed = True
+                try:
+                    s.init(
+                        modules=[
+                            app_module("probe-1", "conform_probe_module", p_lib, h(p_lib), contracts["probe"], hosted=hosted),
+                            app_module("meter-1", "meter_module", m_lib, h(m_lib), contracts["meter"], hosted=False),
+                        ],
+                        policy_rules=[
+                            allow_cli_provider(probe_root),
+                            allow_cli_provider(meter_root),
+                        ],
+                        orchestration={"restart": {"kind": "disabled"}},
+                    )
+                    s.start()
+                    assert s.ctl("module", "start", "conform_probe_module", "--instance", "probe-1").returncode == 0
+                    assert s.ctl("module", "wait", "conform_probe_module", "--instance", "probe-1").returncode == 0
+                    assert s.ctl("module", "start", "meter_module", "--instance", "meter-1").returncode == 0
+                    assert s.ctl("module", "wait", "meter_module", "--instance", "meter-1").returncode == 0
 
-                code, cnt = s.ctl_json("call", "conform_probe_module", "--contract", probe_root, "counts")
-                assert code == 0 and cnt["status"] == "ok", (code, cnt)
+                    code, cnt = s.ctl_json("call", "conform_probe_module", "--contract", probe_root, "counts")
+                    assert code == 0 and cnt["status"] == "ok", (code, cnt)
 
-                # Trigger panic -> call returns MODULE_ERROR (exit 5), message leaks no SECRET.
-                code, pan = s.ctl_json(
-                    "call", "conform_probe_module", "--contract", probe_root, "trigger_panic", "where=handler"
-                )
-                assert code != 0 and pan.get("status") == "error", (code, pan)
-                assert "SECRET" not in json.dumps(pan), f"panic payload leaked: {pan}"
+                    # Trigger panic/exception -> call returns MODULE_ERROR (exit 5), leaks no SECRET.
+                    code, pan = s.ctl_json(
+                        "call", "conform_probe_module", "--contract", probe_root, "trigger_panic", "where=handler"
+                    )
+                    assert code != 0 and pan.get("status") == "error", (code, pan)
+                    assert "SECRET" not in json.dumps(pan), f"panic payload leaked: {pan}"
 
-                # Engine received report_failure -> instance moves to error!
-                st = s.wait_state("probe-1", {"error"}, timeout=30.0)
-                assert st == "error", st
+                    # Engine received report_failure -> instance moves to error!
+                    st = s.wait_state("probe-1", {"error"}, timeout=30.0)
+                    assert st == "error", st
 
-                # logosd and peer direct_dynamic module survived!
-                assert s.ctl("status").returncode == 0
-                code, mres = s.ctl_json("call", "meter_module", "read", "channel=5")
-                assert code == 0 and mres["result"]["label"] == "ch5" and mres["result"]["reading"]["value"] == 50, mres
+                    # logosd and peer direct_dynamic module survived!
+                    assert s.ctl("status").returncode == 0
+                    code, mres = s.ctl_json("call", "meter_module", "read", "channel=5")
+                    assert code == 0 and mres["result"]["label"] == "ch5" and mres["result"]["reading"]["value"] == 50, mres
 
-                s.stop(expect_ok=True)
-                failed = False
-            finally:
-                s.cleanup(failed)
+                    s.stop(expect_ok=True)
+                    failed = False
+                finally:
+                    s.cleanup(failed)
 
-        run_case(f"Panic policy -> report_failure -> error & logosd survives [{mode}]", _panic_disabled)
+            run_case(f"{lang} panic policy -> report_failure -> error & logosd survives [{mode}]", _panic_disabled)
 
-        def _panic_restart(hosted: bool = hosted) -> None:
-            s = DaemonSession(args.logosd, args.logosctl, args.keep_on_fail)
-            failed = True
-            try:
-                s.init(
-                    modules=[
-                        app_module("probe-1", "conform_probe_module", rust_probe, h(rust_probe), contracts["probe"], hosted=hosted),
-                    ],
-                    policy_rules=[allow_cli_provider(probe_root)],
-                    orchestration={
-                        "start": ["probe-1"],
-                        "restart": {
-                            "kind": "backoff",
-                            "initial_delay_ms": 100,
-                            "max_delay_ms": 500,
-                            "multiplier": 2,
-                            "max_attempts": 3,
-                            "stable_ms": 5000,
+            def _panic_restart(hosted: bool = hosted, p_lib: str = p_lib) -> None:
+                s = DaemonSession(args.logosd, args.logosctl, args.keep_on_fail)
+                failed = True
+                try:
+                    s.init(
+                        modules=[
+                            app_module("probe-1", "conform_probe_module", p_lib, h(p_lib), contracts["probe"], hosted=hosted),
+                        ],
+                        policy_rules=[allow_cli_provider(probe_root)],
+                        orchestration={
+                            "start": ["probe-1"],
+                            "restart": {
+                                "kind": "backoff",
+                                "initial_delay_ms": 100,
+                                "max_delay_ms": 500,
+                                "multiplier": 2,
+                                "max_attempts": 3,
+                                "stable_ms": 5000,
+                            },
                         },
-                    },
-                )
-                s.start()
-                s.wait_state("probe-1", {"ready"}, timeout=30.0)
+                    )
+                    s.start()
+                    s.wait_state("probe-1", {"ready"}, timeout=30.0)
 
-                # Verify healthy before panic.
-                code, cnt0 = s.ctl_json("call", "conform_probe_module", "--contract", probe_root, "counts")
-                assert code == 0 and cnt0["status"] == "ok", (code, cnt0)
+                    # Verify healthy before panic.
+                    code, cnt0 = s.ctl_json("call", "conform_probe_module", "--contract", probe_root, "counts")
+                    assert code == 0 and cnt0["status"] == "ok", (code, cnt0)
 
-                code, pan = s.ctl_json(
-                    "call", "conform_probe_module", "--contract", probe_root, "trigger_panic", "where=handler"
-                )
-                assert code != 0 and pan.get("status") == "error", (code, pan)
+                    code, pan = s.ctl_json(
+                        "call", "conform_probe_module", "--contract", probe_root, "trigger_panic", "where=handler"
+                    )
+                    assert code != 0 and pan.get("status") == "error", (code, pan)
 
-                # Wait for restart policy to bring probe-1 back to ready and accept fresh calls!
-                deadline = time.monotonic() + 30.0
-                restarted_ok = False
-                while time.monotonic() < deadline:
-                    if s.instance_state("probe-1") == "ready":
-                        c2, cnt2 = s.ctl_json("call", "conform_probe_module", "--contract", probe_root, "counts")
-                        if c2 == 0 and cnt2.get("status") == "ok":
-                            restarted_ok = True
-                            break
-                    time.sleep(0.1)
-                assert restarted_ok, f"probe-1 did not restart cleanly:\n{s.stderr_text()}"
-                assert s.ctl("status").returncode == 0
-                s.stop(expect_ok=True)
-                failed = False
-            finally:
-                s.cleanup(failed)
+                    # Wait for restart policy to bring probe-1 back to ready and accept fresh calls!
+                    deadline = time.monotonic() + 30.0
+                    restarted_ok = False
+                    while time.monotonic() < deadline:
+                        if s.instance_state("probe-1") == "ready":
+                            c2, cnt2 = s.ctl_json("call", "conform_probe_module", "--contract", probe_root, "counts")
+                            if c2 == 0 and cnt2.get("status") == "ok":
+                                restarted_ok = True
+                                break
+                        time.sleep(0.1)
+                    assert restarted_ok, f"probe-1 did not restart cleanly:\n{s.stderr_text()}"
+                    assert s.ctl("status").returncode == 0
+                    s.stop(expect_ok=True)
+                    failed = False
+                finally:
+                    s.cleanup(failed)
 
-        run_case(f"Panic policy -> backoff restart restores ready instance [{mode}]", _panic_restart)
+            run_case(f"{lang} panic policy -> backoff restart restores ready instance [{mode}]", _panic_restart)
 
     if args.rust_abort_probe:
 
