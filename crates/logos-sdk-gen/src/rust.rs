@@ -90,11 +90,15 @@ pub struct Rendered {
     pub probe_c: String,
     /// `<stem>_module.rs`, for a module binding: its exported symbols.
     pub module: Option<String>,
+    /// `<stem>_provider.rs`, for a module binding: the shared-mode provider trait, C converters
+    /// and runtime bridge.
+    pub provider: Option<String>,
 }
 
 struct Renderer<'a> {
     d: &'a Description,
     sdk: String,
+    allow_indexed_fallback: bool,
     tys: Vec<Ty<'a>>,
     at: HashMap<(usize, String, Vec<Segment>), usize>,
     decls: HashMap<(usize, String), usize>,
@@ -126,6 +130,7 @@ pub fn render(d: &Description, settings: &Settings) -> R<Rendered> {
     let mut r = Renderer {
         d,
         sdk: settings.sdk_path.clone(),
+        allow_indexed_fallback: false,
         tys: Vec::new(),
         at: HashMap::new(),
         decls: HashMap::new(),
@@ -136,11 +141,40 @@ pub fn render(d: &Description, settings: &Settings) -> R<Rendered> {
     r.read_labels()?;
     r.collect()?;
     r.compute_boxes();
+    let mut rust_type_at: HashMap<(usize, String, Vec<Segment>), String> = HashMap::new();
+    for ty in &r.tys {
+        let mut p = String::new();
+        for m in modules(&d.documents[ty.doc].namespace) {
+            p.push_str(&m);
+            p.push_str("::");
+        }
+        p.push_str(&ty.name);
+        rust_type_at.insert((ty.doc, ty.owner.clone(), ty.path.clone()), p);
+    }
+    let config_root_ty = if let Some(cfg) = &d.configuration {
+        let (ns, local) = split(&cfg.root)?;
+        let mut p = String::new();
+        for m in modules(ns) {
+            p.push_str(&m);
+            p.push_str("::");
+        }
+        p.push_str(&camel(local));
+        Some(p)
+    } else {
+        None
+    };
+    let pctx = crate::provider_gen::ProviderContext {
+        d,
+        sdk: &settings.sdk_path,
+        rust_type_at: &rust_type_at,
+        config_root_ty,
+    };
     Ok(Rendered {
         types: r.types_file()?,
         probe_rs: r.probe_rs()?,
         probe_c: r.probe_c()?,
         module: r.module_rs()?,
+        provider: crate::provider_gen::render_provider(&pctx)?,
     })
 }
 
@@ -300,13 +334,20 @@ impl<'a> Renderer<'a> {
     }
 
     /// An arm's name part, from its label in the choice's C def (`read_labels`): a word through
-    /// `camel`, or `Arm<n>` for an indexed choice's label `n`. An arm with no label is an error.
+    /// `camel`, or `Arm<n>` for an indexed choice's label `n`. An arm with no label is an error
+    /// (except in a configuration schema, which has no C header).
     fn arm_part(&self, doc: usize, owner: &str, choice_path: &[Segment], arm: u32) -> R<String> {
-        self.labels
+        if let Some(name) = self
+            .labels
             .get(&(doc, owner.to_owned(), choice_path.to_vec()))
             .and_then(|by_arm| by_arm.get(&arm))
-            .cloned()
-            .ok_or_else(|| format!("{owner} {choice_path:?}: arm {arm} has no label in a C def"))
+        {
+            return Ok(name.clone());
+        }
+        if self.allow_indexed_fallback {
+            return Ok(format!("Arm{arm}"));
+        }
+        Err(format!("{owner} {choice_path:?}: arm {arm} has no label in a C def"))
     }
 
     fn part(&self, doc: usize, owner: &str, path: &[Segment], i: usize) -> R<String> {
@@ -961,6 +1002,15 @@ impl<'a> Renderer<'a> {
             "impl sdk__::typed::Typed for {name} {{ fn schema() -> &'static sdk__::schema::Node {{ &{} }} }}",
             ty.statik
         );
+        if ty.decl
+            && self.d.surface.events.iter().any(|e| e.doc as usize == ty.doc && e.id == ty.owner)
+        {
+            let _ = writeln!(
+                o,
+                "impl sdk__::provider::Event for {name} {{ const EVENT_ID: &'static ::core::ffi::CStr = c{}; }}",
+                lit(&ty.owner)
+            );
+        }
         let value = self.node_value(cx, t, ty.node, &ty.path)?;
         let vis = if ty.decl { "pub " } else { "" };
         let _ = writeln!(o, "{vis}static {}: sdk__::schema::Node = {value};", ty.statik);
@@ -1027,7 +1077,73 @@ impl<'a> Renderer<'a> {
             bodies.insert(m.clone(), body);
         }
         o.push_str(&Self::nest(&bodies, &[], &self.sdk));
+        if let Some(cfg) = &self.d.configuration {
+            o.push_str(&self.configuration_mod(cfg)?);
+        }
         o.push_str(&self.c_mirror()?);
+        Ok(o)
+    }
+
+    fn configuration_mod(&self, cfg: &Configuration) -> R<String> {
+        let root_decl = cfg
+            .document
+            .declarations
+            .iter()
+            .find(|d| d.name == cfg.root)
+            .ok_or_else(|| format!("configuration root {} not found", cfg.root))?;
+        let dummy = Description {
+            context: self.d.context.clone(),
+            binding: None,
+            documents: vec![cfg.document.clone()],
+            configuration: None,
+            surface: Surface { methods: Vec::new(), events: Vec::new() },
+            c: CLayout {
+                stem: String::new(),
+                headers: Vec::new(),
+                constraints: Vec::new(),
+                defs: Vec::new(),
+                halves: Vec::new(),
+                methods: Vec::new(),
+            },
+        };
+        let mut cr = Renderer {
+            d: &dummy,
+            sdk: self.sdk.clone(),
+            allow_indexed_fallback: true,
+            tys: Vec::new(),
+            at: HashMap::new(),
+            decls: HashMap::new(),
+            labels: HashMap::new(),
+            boxed: HashSet::new(),
+            names: HashMap::new(),
+        };
+        cr.collect()?;
+        cr.compute_boxes();
+        let mut bodies: BTreeMap<Vec<String>, String> = BTreeMap::new();
+        let mut cx = Statics::default();
+        let mut body = String::new();
+        for t in 0..cr.tys.len() {
+            body.push_str(&cr.type_items(&mut cx, t)?);
+        }
+        body.push_str(&cx.out);
+        bodies.insert(modules(&cfg.document.namespace), body);
+        let sroot: Vec<String> = cfg.document.root.iter().map(|b| format!("0x{b:02x}")).collect();
+        let stroot: Vec<String> = root_decl.subtree.iter().map(|b| format!("0x{b:02x}")).collect();
+        let sdk = &self.sdk;
+        let mut o = String::new();
+        let _ = writeln!(
+            o,
+            "/// The module's configuration types and commitment roots (CONFIG §2, §6).\n#[rustfmt::skip]\npub mod configuration {{"
+        );
+        let _ = writeln!(
+            o,
+            "pub static ROOTS: {sdk}::provider::ConfigurationRoots = {sdk}::provider::ConfigurationRoots {{ \
+             schema_root: [{}], subtree_root: [{}] }};",
+            sroot.join(", "),
+            stroot.join(", ")
+        );
+        o.push_str(&Self::nest(&bodies, &[], sdk));
+        let _ = writeln!(o, "}}");
         Ok(o)
     }
 

@@ -1,6 +1,6 @@
 //! What the renderer reads of a description (lcn.description, format version 1): the type
-//! graph, the plans, the encoding order, the C declarations and the symbols. The fields R2 does
-//! not read are not here; the ready report names them (stepSDK-plan §7.1).
+//! graph, the plans, the encoding order, the configuration, the surface, the C declarations and
+//! the symbols.
 
 /// A description.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,6 +11,10 @@ pub struct Description {
     pub binding: Option<Binding>,
     /// Primary, interfaces, supporting schemas, then the binding's earlier contracts.
     pub documents: Vec<Document>,
+    /// The binding's configuration, if any (CONFIG §2, §6, §8).
+    pub configuration: Option<Configuration>,
+    /// What the contract set or binding exposes.
+    pub surface: Surface,
     /// The C header's declarations.
     pub c: CLayout,
 }
@@ -32,13 +36,17 @@ pub struct Context {
     pub c_mapping_revision: u32,
 }
 
-/// lcn.description.binding: what R2 reads of it.
+/// lcn.description.binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     /// The runtime module name.
     pub module: String,
+    /// Whether the binding exposes a method or an event.
+    pub provider: bool,
     /// The symbols the module library exports, in order.
     pub exports: Vec<Symbol>,
+    /// The name of `_MODULE_async_api`, for a provider.
+    pub async_api: Option<String>,
     /// The call-surface descriptor `_MODULE_call_surface` returns, for a provider.
     pub call_surface: Option<Vec<u8>>,
 }
@@ -51,6 +59,58 @@ pub struct Symbol {
     pub kind: String,
     /// The C symbol.
     pub name: String,
+}
+
+/// lcn.description.configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Configuration {
+    /// The supporting schema document for configuration.
+    pub document: Document,
+    /// The qualified root type name.
+    pub root: String,
+    /// Whether live reconfiguration (`_MODULE_apply_configuration`) is enabled.
+    pub live: bool,
+}
+
+/// lcn.description.surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Surface {
+    /// Exposed methods by bare name.
+    pub methods: Vec<SurfaceCall>,
+    /// Exposed events by complete event id.
+    pub events: Vec<SurfaceEmit>,
+}
+
+/// lcn.description.surface_call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceCall {
+    /// Bare wire method name.
+    pub bare: String,
+    /// Qualified method name.
+    pub name: String,
+    /// Defining namespace.
+    pub namespace: String,
+    /// Qualified request declaration name.
+    pub request: String,
+    /// Qualified response declaration name.
+    pub response: String,
+    /// Defining document index in `Description::documents`.
+    pub doc: u32,
+    /// `_sensitive` on request.
+    pub sensitive_request: bool,
+    /// `_sensitive` on response.
+    pub sensitive_response: bool,
+}
+
+/// lcn.description.surface_emit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceEmit {
+    /// Complete event identifier / payload declaration name.
+    pub id: String,
+    /// Defining namespace.
+    pub namespace: String,
+    /// Defining document index in `Description::documents`.
+    pub doc: u32,
 }
 
 /// Where a document sits in the description.
@@ -66,13 +126,17 @@ pub enum Place {
     Extends,
 }
 
-/// lcn.description.document: what R2 reads of it.
+/// lcn.description.document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     /// Its place.
     pub place: Place,
+    /// Its role (`module`, `interface`, `supporting`, `common`).
+    pub role: String,
     /// Its namespace.
     pub namespace: String,
+    /// Its schema root (COMMITMENT §9.1).
+    pub root: [u8; 32],
     /// Its declarations, by qualified name.
     pub declarations: Vec<Declaration>,
 }
@@ -83,6 +147,8 @@ pub struct Document {
 pub struct Declaration {
     /// The qualified name.
     pub name: String,
+    /// The declaration's schema subtree root (COMMITMENT §9.1).
+    pub subtree: [u8; 32],
     /// The body; `None` for a method.
     pub body: Option<Node>,
 }
@@ -208,7 +274,7 @@ pub enum Outcome {
     NotApplicable,
 }
 
-/// lcn.description.c_layout: what R2 reads of it.
+/// lcn.description.c_layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CLayout {
     /// The header's stem.
@@ -219,15 +285,36 @@ pub struct CLayout {
     pub constraints: Vec<(String, String)>,
     /// Aggregates and typedefs, in the header's order.
     pub defs: Vec<CDef>,
+    /// Map-valued method halves, flattened into parameters.
+    pub halves: Vec<CHalf>,
     /// Every method of the exposed contracts, in document and declaration order.
     pub methods: Vec<CMethod>,
 }
 
-/// A method's C function: what R2 reads of it.
+/// lcn.description.c_half: a map-valued method half flattened into C parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CHalf {
+    /// Qualified declaration name.
+    pub name: String,
+    /// Document index.
+    pub doc: u32,
+    /// Members in parameter order.
+    pub members: Vec<CMember>,
+}
+
+/// A method's C function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CMethod {
     /// The qualified method name.
     pub name: String,
+    /// The bare wire method name.
+    pub bare: String,
+    /// The qualified request declaration name.
+    pub request: String,
+    /// The qualified response declaration name.
+    pub response: String,
+    /// The defining document index.
+    pub doc: u32,
     /// The `_FN_t` typedef.
     pub fn_typedef: String,
     /// The `_CALL_` function, for a module binding.
@@ -248,6 +335,8 @@ pub struct CParam {
     /// `module`, `response-owner`, `request`, `response`, `request-member` or
     /// `response-member`.
     pub role: String,
+    /// Member index into the corresponding `CHalf` for `request-member` / `response-member`.
+    pub member: Option<u32>,
 }
 
 /// A schema path step (COMMITMENT §9.2).
@@ -335,17 +424,31 @@ pub struct CCase {
     pub arm: u32,
 }
 
-/// A C member: what R2 reads of it.
+/// A C member.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CMember {
     /// The escaped C identifier.
     pub name: String,
+    /// The identifier before escaping.
+    pub raw: String,
+    /// `value`, `presence`, `bytes`, `len`, `list`, `count`, `array`, or `empty`.
+    pub role: String,
     /// The C type spelled before the name.
     pub ctype: String,
     /// `ctype name[array_size]`.
     pub array_size: Option<u64>,
+    /// Passed by pointer when flattened as a parameter.
+    pub by_pointer: bool,
+    /// A list's element C type.
+    pub element: Option<String>,
+    /// Embedded def key, if any.
+    pub target: Option<String>,
+    /// List element def key, if any.
+    pub list_target: Option<String>,
     /// `const ctype* name`.
     pub recursive: bool,
+    /// Schema path from its def's node.
+    pub path: Vec<Segment>,
 }
 
 impl Scalar {

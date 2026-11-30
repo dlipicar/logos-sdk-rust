@@ -72,6 +72,7 @@
           header = "${common}/logos_sdk_common/testing/generated";
           vectors = "${common}/tests/vectors/cbor/decode.json";
           lcnCommon = common.packages.${system}.lcn-common;
+          lcnConform = common.packages.${system}.lcn-conform;
 
           # [stepSDK-plan §7.1 R2] Every packaged description, as tests/goldens/stems.txt lists
           # them: the golden's header stem and the description's path in logos-sdk-common.
@@ -87,6 +88,7 @@
           ) (lib.filter (l: l != "") (lib.splitString "\n" (builtins.readFile ./tests/goldens/stems.txt)));
           bindings = [
             "beacon_module"
+            "conform_probe_module"
             "coverage_module"
             "fetch_fake_module"
             "gauge_module"
@@ -180,6 +182,9 @@
                 cp target/release/sdk-checks $out/bin/
                 cp target/release/libabi_probe${dylib} $out/lib/
                 cp target/release/libgoldens${dylib} target/release/libgoldens.a $out/lib/
+                for m in meter_module sensor_module shapes_module tuner_module metrics_only_module idle_module coverage_module conform_probe_module; do
+                  cp target/release/lib''${m}${dylib} $out/lib/
+                done
                 sed -n 's/.*native-static-libs: //p' native.txt | tail -1 > $out/lib/goldens-native-libs.txt
                 test -s $out/lib/goldens-native-libs.txt
               '';
@@ -207,7 +212,7 @@
             + ''
               $g render --out sdk-path --sdk-path ::sdk_reexport::sdk $d/shapes_module.lcnbd
               mkdir -p $out/sdk-path
-              cp sdk-path/shapes_module_types.rs sdk-path/shapes_module_probe.rs sdk-path/shapes_module_module.rs \
+              cp sdk-path/shapes_module_types.rs sdk-path/shapes_module_probe.rs sdk-path/shapes_module_module.rs sdk-path/shapes_module_provider.rs \
                 $out/sdk-path/
               $g render --out sdk --sdk-path crate $d/logos.lcnbd
               install -Dm644 sdk/logos_types.rs $out/sdk/logos_types.rs
@@ -451,6 +456,27 @@
               cp report.txt stderr.txt $out/
             '';
 
+          conform =
+            version:
+            pkgs.runCommand "logos-sdk-rust-conform-${version}" { } ''
+              set -euo pipefail
+              c=${lcnConform}/bin/lcn-conform
+              lib=${built.${version}}/lib
+              d=${descriptions}
+              {
+                echo "== rustc ${version}; common ${commonRev}"
+                for m in meter_module sensor_module shapes_module metrics_only_module idle_module coverage_module conform_probe_module; do
+                  echo "== check $m"
+                  $c check "$lib/lib''${m}${dylib}" --module:"$m" --desc:"$d/''${m}.lcnbd"
+                done
+                echo "== coload meter_module + sensor_module"
+                $c coload "$lib/libmeter_module${dylib}" --module-a:meter_module \
+                  "$lib/libsensor_module${dylib}" --module-b:sensor_module
+              } 2>&1 | tee report.txt
+              mkdir -p $out
+              cp report.txt $out/
+            '';
+
           fmt = cargoDerivation {
             name = "logos-sdk-rust-fmt";
             toolchain = lintToolchain;
@@ -495,6 +521,8 @@
             "golden-layout-1.85.0" = goldenLayout "1.85.0";
             "exports-1.100.0" = exportsCheck "1.100.0";
             "exports-1.85.0" = exportsCheck "1.85.0";
+            "conform-1.100.0" = conform "1.100.0";
+            "conform-1.85.0" = conform "1.85.0";
           };
         };
 

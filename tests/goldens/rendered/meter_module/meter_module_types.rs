@@ -21,6 +21,7 @@ impl sdk__::typed::Encode for ChangedEvent { fn encode(&self, s__: &mut dyn sdk_
 impl sdk__::typed::FromValid for ChangedEvent { fn from_valid(v__: &sdk__::cbor::Value) -> ::core::option::Option<Self> { ::core::option::Option::Some(Self { value: (v__.get("value")?).as_u64()?, }) } }
 impl sdk__::wipe::Wipe for ChangedEvent { fn wipe(&mut self) { sdk__::wipe::Wipe::wipe(&mut self.value); } }
 impl sdk__::typed::Typed for ChangedEvent { fn schema() -> &'static sdk__::schema::Node { &S__ChangedEvent } }
+impl sdk__::provider::Event for ChangedEvent { const EVENT_ID: &'static ::core::ffi::CStr = c"meter.changed_event"; }
 pub static S__ChangedEvent: sdk__::schema::Node = sdk__::schema::Node::Map(&F__1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadRequest {

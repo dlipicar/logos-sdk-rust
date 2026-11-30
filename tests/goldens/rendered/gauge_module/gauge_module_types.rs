@@ -22,6 +22,7 @@ impl sdk__::typed::Encode for AlarmEvent { fn encode(&self, s__: &mut dyn sdk__:
 impl sdk__::typed::FromValid for AlarmEvent { fn from_valid(v__: &sdk__::cbor::Value) -> ::core::option::Option<Self> { ::core::option::Option::Some(Self { bound: (v__.get("bound")?).as_u64()?, level: (v__.get("level")?).as_u64()?, }) } }
 impl sdk__::wipe::Wipe for AlarmEvent { fn wipe(&mut self) { sdk__::wipe::Wipe::wipe(&mut self.bound); sdk__::wipe::Wipe::wipe(&mut self.level); } }
 impl sdk__::typed::Typed for AlarmEvent { fn schema() -> &'static sdk__::schema::Node { &S__AlarmEvent } }
+impl sdk__::provider::Event for AlarmEvent { const EVENT_ID: &'static ::core::ffi::CStr = c"gauge.alarm_event"; }
 pub static S__AlarmEvent: sdk__::schema::Node = sdk__::schema::Node::Map(&F__1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LevelEvent {
@@ -31,6 +32,7 @@ impl sdk__::typed::Encode for LevelEvent { fn encode(&self, s__: &mut dyn sdk__:
 impl sdk__::typed::FromValid for LevelEvent { fn from_valid(v__: &sdk__::cbor::Value) -> ::core::option::Option<Self> { ::core::option::Option::Some(Self { level: (v__.get("level")?).as_u64()?, }) } }
 impl sdk__::wipe::Wipe for LevelEvent { fn wipe(&mut self) { sdk__::wipe::Wipe::wipe(&mut self.level); } }
 impl sdk__::typed::Typed for LevelEvent { fn schema() -> &'static sdk__::schema::Node { &S__LevelEvent } }
+impl sdk__::provider::Event for LevelEvent { const EVENT_ID: &'static ::core::ffi::CStr = c"gauge.level_event"; }
 pub static S__LevelEvent: sdk__::schema::Node = sdk__::schema::Node::Map(&F__2);
 static F__1: [sdk__::schema::Field; 2] = [sdk__::schema::Field { name: "bound", optional: false, node: &sdk__::schema::UINT64 }, sdk__::schema::Field { name: "level", optional: false, node: &sdk__::schema::UINT64 }];
 static F__2: [sdk__::schema::Field; 1] = [sdk__::schema::Field { name: "level", optional: false, node: &sdk__::schema::UINT64 }];

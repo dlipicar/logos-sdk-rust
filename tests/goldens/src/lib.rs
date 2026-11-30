@@ -15,6 +15,7 @@ pub type Declaration = (&'static str, &'static Node, fn(&Value) -> Option<Vec<u8
 /// The bindings among them: the goldens with a module file and export lists.
 pub const BINDINGS: &[&str] = &[
     "beacon_module",
+    "conform_probe_module",
     "coverage_module",
     "fetch_fake_module",
     "gauge_module",
@@ -32,8 +33,10 @@ pub const BINDINGS: &[&str] = &[
 
 /// Each golden's header stem and the core path of the description it is rendered from.
 pub const DESCRIPTIONS: &[(&str, &str)] = &[
-    ("beacon_module", "sdk/src/logos_sdk/testing/generated/beacon_module.lcnbd"),
-    ("coverage_module", "sdk/src/logos_sdk/testing/generated/coverage_module.lcnbd"),
+    ("beacon_module", "logos_sdk_common/testing/generated/beacon_module.lcnbd"),
+    ("conform_probe", "logos_sdk_common/testing/generated/conform_probe.lcnbd"),
+    ("conform_probe_module", "logos_sdk_common/testing/generated/conform_probe_module.lcnbd"),
+    ("coverage_module", "logos_sdk_common/testing/generated/coverage_module.lcnbd"),
     ("demo", "sdk/tests/generated/demo.lcnbd"),
     ("fetch_fake_module", "sdk/src/logos_sdk/testing/generated/fetch_fake_module.lcnbd"),
     ("gauge_module", "sdk/tests/generated/gauge_module.lcnbd"),
@@ -61,6 +64,10 @@ pub type Golden = (fn() -> String, &'static [Declaration]);
 pub fn golden(stem: &str) -> Option<Golden> {
     let g: Golden = match stem {
         "beacon_module" => (beacon_module_probe::layout, beacon_module_probe::DECLARATIONS),
+        "conform_probe" => (conform_probe_probe::layout, conform_probe_probe::DECLARATIONS),
+        "conform_probe_module" => {
+            (conform_probe_module_probe::layout, conform_probe_module_probe::DECLARATIONS)
+        }
         "coverage_module" => (coverage_module_probe::layout, coverage_module_probe::DECLARATIONS),
         "demo" => (demo_probe::layout, demo_probe::DECLARATIONS),
         "fetch_fake_module" => {
@@ -107,6 +114,20 @@ pub mod beacon_module_types;
 #[rustfmt::skip]
 #[path = "../rendered/beacon_module/beacon_module_probe.rs"]
 pub mod beacon_module_probe;
+
+#[rustfmt::skip]
+#[path = "../rendered/conform_probe/conform_probe_types.rs"]
+pub mod conform_probe_types;
+#[rustfmt::skip]
+#[path = "../rendered/conform_probe/conform_probe_probe.rs"]
+pub mod conform_probe_probe;
+
+#[rustfmt::skip]
+#[path = "../rendered/conform_probe_module/conform_probe_module_types.rs"]
+pub mod conform_probe_module_types;
+#[rustfmt::skip]
+#[path = "../rendered/conform_probe_module/conform_probe_module_probe.rs"]
+pub mod conform_probe_module_probe;
 
 #[rustfmt::skip]
 #[path = "../rendered/coverage_module/coverage_module_types.rs"]
@@ -248,55 +269,104 @@ pub mod tuner_module_probe;
 #[rustfmt::skip]
 #[path = "../rendered/beacon_module/beacon_module_module.rs"]
 pub mod beacon_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/beacon_module/beacon_module_provider.rs"]
+pub mod beacon_module_provider;
+
+#[rustfmt::skip]
+#[path = "../rendered/conform_probe_module/conform_probe_module_module.rs"]
+pub mod conform_probe_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/conform_probe_module/conform_probe_module_provider.rs"]
+pub mod conform_probe_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/coverage_module/coverage_module_module.rs"]
 pub mod coverage_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/coverage_module/coverage_module_provider.rs"]
+pub mod coverage_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/fetch_fake_module/fetch_fake_module_module.rs"]
 pub mod fetch_fake_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/fetch_fake_module/fetch_fake_module_provider.rs"]
+pub mod fetch_fake_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/gauge_module/gauge_module_module.rs"]
 pub mod gauge_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/gauge_module/gauge_module_provider.rs"]
+pub mod gauge_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/idle_module/idle_module_module.rs"]
 pub mod idle_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/idle_module/idle_module_provider.rs"]
+pub mod idle_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/ledger_module/ledger_module_module.rs"]
 pub mod ledger_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/ledger_module/ledger_module_provider.rs"]
+pub mod ledger_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/logos_runtime_control/logos_runtime_control_module.rs"]
 pub mod logos_runtime_control_module;
+#[rustfmt::skip]
+#[path = "../rendered/logos_runtime_control/logos_runtime_control_provider.rs"]
+pub mod logos_runtime_control_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/meter_module/meter_module_module.rs"]
 pub mod meter_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/meter_module/meter_module_provider.rs"]
+pub mod meter_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/metrics_only_module/metrics_only_module_module.rs"]
 pub mod metrics_only_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/metrics_only_module/metrics_only_module_provider.rs"]
+pub mod metrics_only_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/quiet_module/quiet_module_module.rs"]
 pub mod quiet_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/quiet_module/quiet_module_provider.rs"]
+pub mod quiet_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/sensor_module/sensor_module_module.rs"]
 pub mod sensor_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/sensor_module/sensor_module_provider.rs"]
+pub mod sensor_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/shapes_module/shapes_module_module.rs"]
 pub mod shapes_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/shapes_module/shapes_module_provider.rs"]
+pub mod shapes_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/tally_module/tally_module_module.rs"]
 pub mod tally_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/tally_module/tally_module_provider.rs"]
+pub mod tally_module_provider;
 
 #[rustfmt::skip]
 #[path = "../rendered/tuner_module/tuner_module_module.rs"]
 pub mod tuner_module_module;
+#[rustfmt::skip]
+#[path = "../rendered/tuner_module/tuner_module_provider.rs"]
+pub mod tuner_module_provider;

@@ -42,14 +42,51 @@ fn description(d: f::Description) -> R<Description> {
             .map(|b| -> R<Binding> {
                 Ok(Binding {
                     module: b.module.into_string(),
+                    provider: b.provider,
                     exports: b.exports.into_iter().map(symbol).collect::<R<_>>()?,
+                    async_api: b.async_api,
                     call_surface: b.call_surface,
                 })
             })
             .transpose()?,
         documents: d.documents.into_iter().map(document).collect::<R<_>>()?,
+        configuration: d
+            .configuration
+            .map(|cfg| -> R<Configuration> {
+                Ok(Configuration {
+                    document: document(cfg.document)?,
+                    root: cfg.root,
+                    live: cfg.live,
+                })
+            })
+            .transpose()?,
+        surface: surface(d.surface),
         c: layout(d.c)?,
     })
+}
+
+fn surface(s: f::Surface) -> Surface {
+    Surface {
+        methods: s
+            .methods
+            .into_iter()
+            .map(|m| SurfaceCall {
+                bare: m.bare,
+                name: m.name,
+                namespace: m.namespace,
+                request: m.request,
+                response: m.response,
+                doc: m.doc,
+                sensitive_request: m.sensitive_request,
+                sensitive_response: m.sensitive_response,
+            })
+            .collect(),
+        events: s
+            .events
+            .into_iter()
+            .map(|e| SurfaceEmit { id: e.id, namespace: e.namespace, doc: e.doc })
+            .collect(),
+    }
 }
 
 fn symbol(s: f::Symbol) -> R<Symbol> {
@@ -63,17 +100,19 @@ fn document(d: f::Document) -> R<Document> {
         .map(|x| -> R<Declaration> {
             Ok(match x {
                 f::Declaration::LcnNsDescriptionBodyDeclaration(b) => {
-                    Declaration { name: b.name, body: Some(node(b.body)?) }
+                    Declaration { name: b.name, subtree: b.subtree, body: Some(node(b.body)?) }
                 }
                 f::Declaration::LcnNsDescriptionMethodDeclaration(m) => {
-                    Declaration { name: m.name, body: None }
+                    Declaration { name: m.name, subtree: m.subtree, body: None }
                 }
             })
         })
         .collect::<R<_>>()?;
     Ok(Document {
         place: Place::parse(&literal_text(&d.place)?)?,
+        role: literal_text(&d.role)?,
         namespace: d.namespace,
+        root: d.root,
         declarations,
     })
 }
@@ -156,8 +195,20 @@ fn segment(s: f::Segment) -> Segment {
     }
 }
 
-fn member(m: f::CMember) -> CMember {
-    CMember { name: m.name, ctype: m.ctype, array_size: m.array_size, recursive: m.recursive }
+fn member(m: f::CMember) -> R<CMember> {
+    Ok(CMember {
+        name: m.name,
+        raw: m.raw,
+        role: literal_text(&m.role)?,
+        ctype: m.ctype,
+        array_size: m.array_size,
+        by_pointer: m.by_pointer,
+        element: m.element,
+        target: m.target,
+        list_target: m.list_target,
+        recursive: m.recursive,
+        path: m.path.into_iter().map(segment).collect(),
+    })
 }
 
 fn case(k: f::CCase) -> CCase {
@@ -168,40 +219,60 @@ fn layout(c: f::CLayout) -> R<CLayout> {
     let defs = c
         .defs
         .into_iter()
-        .map(|d| match d {
-            f::CDef::Alias(a) => CDef::Alias { type_name: a.type_name, aliased: a.aliased },
-            f::CDef::Struct(s) => CDef::Struct(CAggregate {
-                key: s.key,
-                doc: s.doc,
-                path: s.path.into_iter().map(segment).collect(),
-                type_name: s.type_name,
-                members: s.members.into_iter().map(member).collect(),
-            }),
-            f::CDef::Choice(x) => CDef::Choice(
-                CAggregate {
-                    key: x.key,
-                    doc: x.doc,
-                    path: x.path.into_iter().map(segment).collect(),
-                    type_name: x.type_name,
-                    members: x.members.into_iter().map(member).collect(),
-                },
-                CChoice { kind_name: x.kind_name, cases: x.cases.into_iter().map(case).collect() },
-            ),
-            f::CDef::Enum(e) => CDef::Enum(CEnum {
-                key: e.key,
-                doc: e.doc,
-                path: e.path.into_iter().map(segment).collect(),
-                type_name: e.type_name,
-                cases: e.cases.into_iter().map(case).collect(),
-            }),
+        .map(|d| -> R<CDef> {
+            Ok(match d {
+                f::CDef::Alias(a) => CDef::Alias { type_name: a.type_name, aliased: a.aliased },
+                f::CDef::Struct(s) => CDef::Struct(CAggregate {
+                    key: s.key,
+                    doc: s.doc,
+                    path: s.path.into_iter().map(segment).collect(),
+                    type_name: s.type_name,
+                    members: s.members.into_iter().map(member).collect::<R<_>>()?,
+                }),
+                f::CDef::Choice(x) => CDef::Choice(
+                    CAggregate {
+                        key: x.key,
+                        doc: x.doc,
+                        path: x.path.into_iter().map(segment).collect(),
+                        type_name: x.type_name,
+                        members: x.members.into_iter().map(member).collect::<R<_>>()?,
+                    },
+                    CChoice {
+                        kind_name: x.kind_name,
+                        cases: x.cases.into_iter().map(case).collect(),
+                    },
+                ),
+                f::CDef::Enum(e) => CDef::Enum(CEnum {
+                    key: e.key,
+                    doc: e.doc,
+                    path: e.path.into_iter().map(segment).collect(),
+                    type_name: e.type_name,
+                    cases: e.cases.into_iter().map(case).collect(),
+                }),
+            })
         })
-        .collect();
+        .collect::<R<_>>()?;
+    let halves = c
+        .halves
+        .into_iter()
+        .map(|h| -> R<CHalf> {
+            Ok(CHalf {
+                name: h.name,
+                doc: h.doc,
+                members: h.members.into_iter().map(member).collect::<R<_>>()?,
+            })
+        })
+        .collect::<R<_>>()?;
     let methods = c
         .methods
         .into_iter()
         .map(|m| -> R<CMethod> {
             Ok(CMethod {
                 name: m.name,
+                bare: m.bare,
+                request: m.request,
+                response: m.response,
+                doc: m.doc,
                 fn_typedef: m.fn_typedef,
                 call: m.call,
                 params: m
@@ -213,6 +284,7 @@ fn layout(c: f::CLayout) -> R<CLayout> {
                             ctype: p.ctype,
                             array_size: p.array_size,
                             role: literal_text(&p.role)?,
+                            member: p.member,
                         })
                     })
                     .collect::<R<_>>()?,
@@ -224,6 +296,7 @@ fn layout(c: f::CLayout) -> R<CLayout> {
         headers: c.headers,
         constraints: c.constraints.into_iter().map(|k| (k.name, k.aliased)).collect(),
         defs,
+        halves,
         methods,
     })
 }

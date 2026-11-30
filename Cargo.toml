@@ -9,6 +9,14 @@ members = [
     "tests/goldens-2021",
     "tests/sdk-reexport",
     "tests/sdk-path",
+    "tests/modules/meter-module",
+    "tests/modules/sensor-module",
+    "tests/modules/shapes-module",
+    "tests/modules/tuner-module",
+    "tests/modules/metrics-only-module",
+    "tests/modules/idle-module",
+    "tests/modules/coverage-module",
+    "tests/modules/conform-probe-module",
 ]
 
 [workspace.package]

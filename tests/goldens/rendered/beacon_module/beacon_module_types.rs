@@ -21,6 +21,7 @@ impl sdk__::typed::Encode for FlashedEvent { fn encode(&self, s__: &mut dyn sdk_
 impl sdk__::typed::FromValid for FlashedEvent { fn from_valid(v__: &sdk__::cbor::Value) -> ::core::option::Option<Self> { ::core::option::Option::Some(Self { count: (v__.get("count")?).as_u64()?, }) } }
 impl sdk__::wipe::Wipe for FlashedEvent { fn wipe(&mut self) { sdk__::wipe::Wipe::wipe(&mut self.count); } }
 impl sdk__::typed::Typed for FlashedEvent { fn schema() -> &'static sdk__::schema::Node { &S__FlashedEvent } }
+impl sdk__::provider::Event for FlashedEvent { const EVENT_ID: &'static ::core::ffi::CStr = c"beacon.flashed_event"; }
 pub static S__FlashedEvent: sdk__::schema::Node = sdk__::schema::Node::Map(&F__1);
 static F__1: [sdk__::schema::Field; 1] = [sdk__::schema::Field { name: "count", optional: false, node: &sdk__::schema::UINT64 }];
 }

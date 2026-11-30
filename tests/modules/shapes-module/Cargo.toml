@@ -1,0 +1,17 @@
+[package]
+name = "shapes-module"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "shapes_module"
+crate-type = ["cdylib"]
+
+[dependencies]
+logos-sdk = { path = "../../../crates/logos-sdk" }
+
+[lints]
+workspace = true

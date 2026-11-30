@@ -20,6 +20,7 @@
 mod format_types;
 mod model;
 mod names;
+mod provider_gen;
 mod read;
 mod reader;
 mod rust;
@@ -58,6 +59,9 @@ fn files(
     ];
     if let Some(module) = r.module {
         out.push((format!("{stem}_module.rs"), module));
+    }
+    if let Some(provider) = r.provider {
+        out.push((format!("{stem}_provider.rs"), provider));
     }
     if let Some(b) = &d.binding {
         let (exports, map) = export_lists(stem, b);

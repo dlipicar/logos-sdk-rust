@@ -114,6 +114,7 @@ impl sdk__::typed::Encode for FetchReadinessChangedEvent { fn encode(&self, s__:
 impl sdk__::typed::FromValid for FetchReadinessChangedEvent { fn from_valid(v__: &sdk__::cbor::Value) -> ::core::option::Option<Self> { ::core::option::Option::Some(Self { readiness: <Readiness as sdk__::typed::FromValid>::from_valid(v__.get("readiness")?)?, }) } }
 impl sdk__::wipe::Wipe for FetchReadinessChangedEvent { fn wipe(&mut self) { sdk__::wipe::Wipe::wipe(&mut self.readiness); } }
 impl sdk__::typed::Typed for FetchReadinessChangedEvent { fn schema() -> &'static sdk__::schema::Node { &S__FetchReadinessChangedEvent } }
+impl sdk__::provider::Event for FetchReadinessChangedEvent { const EVENT_ID: &'static ::core::ffi::CStr = c"lcn.storage_fetch.fetch_readiness_changed_event"; }
 pub static S__FetchReadinessChangedEvent: sdk__::schema::Node = sdk__::schema::Node::Map(&F__16);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchReadinessRequest {

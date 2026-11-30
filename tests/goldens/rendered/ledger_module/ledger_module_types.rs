@@ -42,6 +42,7 @@ impl sdk__::typed::Encode for PostedEvent { fn encode(&self, s__: &mut dyn sdk__
 impl sdk__::typed::FromValid for PostedEvent { fn from_valid(v__: &sdk__::cbor::Value) -> ::core::option::Option<Self> { ::core::option::Option::Some(Self { key: <sdk__::typed::BoundedText<1, 64>>::new((v__.get("key")?).as_str()?).ok()?, total: (v__.get("total")?).as_u64()?, }) } }
 impl sdk__::wipe::Wipe for PostedEvent { fn wipe(&mut self) { sdk__::wipe::Wipe::wipe(&mut self.key); sdk__::wipe::Wipe::wipe(&mut self.total); } }
 impl sdk__::typed::Typed for PostedEvent { fn schema() -> &'static sdk__::schema::Node { &S__PostedEvent } }
+impl sdk__::provider::Event for PostedEvent { const EVENT_ID: &'static ::core::ffi::CStr = c"ledger.posted_event"; }
 pub static S__PostedEvent: sdk__::schema::Node = sdk__::schema::Node::Map(&F__5);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeRequest {

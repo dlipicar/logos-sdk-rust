@@ -10,6 +10,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "conform-probe-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "coverage-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
 name = "goldens"
 version = "0.1.0"
 dependencies = [
@@ -24,11 +38,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "idle-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
 name = "logos-sdk"
 version = "0.1.0"
 
 [[package]]
 name = "logos-sdk-gen"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "meter-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "metrics-only-module"
 version = "0.1.0"
 dependencies = [
  "logos-sdk",
@@ -51,6 +86,27 @@ dependencies = [
 
 [[package]]
 name = "sdk-reexport"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "sensor-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "shapes-module"
+version = "0.1.0"
+dependencies = [
+ "logos-sdk",
+]
+
+[[package]]
+name = "tuner-module"
 version = "0.1.0"
 dependencies = [
  "logos-sdk",

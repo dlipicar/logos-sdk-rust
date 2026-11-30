@@ -1,4 +1,6 @@
 beacon_module logos_sdk_common/testing/generated/beacon_module.lcnbd
+conform_probe logos_sdk_common/testing/generated/conform_probe.lcnbd
+conform_probe_module logos_sdk_common/testing/generated/conform_probe_module.lcnbd
 coverage_module logos_sdk_common/testing/generated/coverage_module.lcnbd
 demo tests/generated/demo.lcnbd
 fetch_fake_module logos_sdk_common/testing/generated/fetch_fake_module.lcnbd
