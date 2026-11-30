@@ -15,6 +15,17 @@ pub trait Provider: Send + Sync + 'static {
     fn destroy(self) where Self: Sized {}
 }
 
+/// The confined-mode provider trait for this module (G335, INTERFACE §2.9.2).
+/// The module type need not be `Send` or `Sync`: it is created, invoked, destroyed,
+/// and dropped exclusively on its confined module thread.
+#[rustfmt::skip]
+pub trait ConfinedProvider: ::core::marker::Sized + 'static {
+    /// Initializes a confined module instance on its module thread.
+    fn init(init: sdk__::async_provider::ConfinedModuleInit) -> ::core::result::Result<Self, sdk__::failure::Failure>;
+    /// Optional teardown hook run on the module thread during destroy step 2 (Fable S6).
+    fn destroy(&self) {}
+}
+
 #[rustfmt::skip]
 unsafe fn c_in_logos_beacon_Flashed_event_t(f__: &mut sdk__::convert::InFrame, mut inc__: ::core::option::Option<sdk__::cbor::Value>) -> ::core::result::Result<sdk__::convert::InAction, ::std::string::String> {
     sdk__::convert::depth_check(f__.depth)?;
@@ -60,6 +71,36 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
     unsafe fn call(instance: &M, method: usize, response_owner: *mut sdk__::abi::LogosResponseOwner, params: &[*const ::core::ffi::c_void]) -> sdk__::abi::LogosResult {
         match method {
             _ => sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "unknown typed method index"),
+        }
+    }
+}
+
+/// Confined-mode runtime bridge for `logos_sdk::async_provider::ConfinedHooks<ConfinedRuntime<M>>`.
+pub struct ConfinedRuntime<M>(::std::rc::Rc<M>);
+
+#[rustfmt::skip]
+impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRuntime<M> {
+    const HAS_EVENTS: bool = true;
+    const CONFIG_ROOTS: ::core::option::Option<sdk__::provider::ConfigurationRoots> = ::core::option::Option::None;
+    const CONFIG_LIVE: bool = false;
+
+    fn init(init: sdk__::async_provider::ConfinedModuleInit) -> ::core::result::Result<Self, sdk__::failure::Failure> {
+        M::init(init).map(|m__| ConfinedRuntime(::std::rc::Rc::new(m__)))
+    }
+
+    fn destroy(&self) { self.0.destroy(); }
+
+    fn dispatch_async(self: ::std::rc::Rc<Self>, method: ::std::string::String, params: ::std::vec::Vec<u8>, inv: sdk__::async_provider::Invocation) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<(::std::vec::Vec<u8>, bool), sdk__::failure::Failure>> + 'static>> {
+        ::std::boxed::Box::pin(async move {
+            match method.as_str() {
+                _ => ::core::result::Result::Err(sdk__::failure::Failure::new(sdk__::failure::ErrorCode::MethodNotFound, ::std::format!("unknown method {method}"))),
+            }
+        })
+    }
+
+    unsafe fn call_typed(self: ::std::rc::Rc<Self>, method: usize, inv: sdk__::async_provider::Invocation, response_owner: *mut sdk__::abi::LogosResponseOwner, params: &[*const ::core::ffi::c_void]) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = sdk__::abi::LogosResult> + 'static>> {
+        match method {
+            _ => ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "unknown typed method index") }),
         }
     }
 }

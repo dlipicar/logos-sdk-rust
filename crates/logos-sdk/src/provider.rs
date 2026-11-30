@@ -22,12 +22,15 @@ use crate::failure::{
     MAX_MESSAGE_BYTES, PathSegment,
 };
 use crate::module::{Binding, Hooks};
-use crate::panic::{self, FailState};
+use crate::panic::{self, FailState, Guarded};
+use crate::report::{self, HandoffFn, ReleaseSet};
 use crate::schema;
+use crate::service::ServiceThread;
 use crate::typed::{self, Typed};
 use crate::wipe::Wipe;
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 /// [SPEC CONFIG §6] Maximum encoded length of a configuration value (8 MiB).
 const MAX_CONFIGURATION_VALUE_BYTES: usize = 8_388_608;
@@ -749,7 +752,7 @@ pub fn response_to_checked_value<T: Typed>(resp: &T, marked: bool) -> Result<Val
     Ok(v)
 }
 
-fn encode_checked_event<E: Event>(event: &E) -> Result<Vec<u8>, Failure> {
+pub(crate) fn encode_checked_event<E: Event>(event: &E) -> Result<Vec<u8>, Failure> {
     let mut bytes = typed::to_cbor(event);
     let v = match cbor::decode(&bytes, &DecodeOptions::PAYLOAD) {
         Ok(v) => v,
@@ -815,8 +818,32 @@ pub trait SharedRuntime: 'static {
 }
 
 struct SharedInstance<M> {
+    module_name: String,
+    runtime_control: usize,
     instance: M,
     fail: FailState,
+    service: Arc<ServiceThread>,
+    releases: Arc<ReleaseSet>,
+    handoff: HandoffFn,
+}
+
+impl<M> SharedInstance<M> {
+    fn maybe_report_first_panic(&self, guarded: Guarded) {
+        if guarded == Guarded::FirstPanic {
+            let reason = self.fail.reason().unwrap_or("panic in module");
+            // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns.
+            unsafe {
+                report::submit_report_failure(
+                    &self.module_name,
+                    self.runtime_control as *const LogosRuntimeControlBinding,
+                    reason,
+                    &self.releases,
+                    &self.handoff,
+                    &self.service,
+                );
+            }
+        }
+    }
 }
 
 /// [`Hooks`] implementation for a shared-mode provider ([`SharedRuntime`]).
@@ -825,7 +852,7 @@ pub struct SharedHooks<R: SharedRuntime>(PhantomData<fn() -> R>);
 
 impl<R: SharedRuntime> Hooks for SharedHooks<R> {
     unsafe fn init(
-        _binding: &'static Binding,
+        binding: &'static Binding,
         input: *const LogosModuleInitInput,
         out_context: *mut *mut LogosModuleContext,
     ) -> LogosResult {
@@ -877,7 +904,20 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
             Ok(m) => m,
             Err(f) => return diag::failure_result(&f),
         };
-        let boxed = Box::new(SharedInstance { instance, fail: FailState::new() });
+        let module_name = binding.module.to_string_lossy().into_owned();
+        let service = Arc::new(ServiceThread::new(module_name.clone()));
+        let releases = Arc::new(ReleaseSet::new());
+        let svc_ho = Arc::clone(&service);
+        let handoff: HandoffFn = Arc::new(move |task| svc_ho.post(task).is_ok());
+        let boxed = Box::new(SharedInstance {
+            module_name,
+            runtime_control: inp.runtime_control as usize,
+            instance,
+            fail: FailState::new(),
+            service,
+            releases,
+            handoff,
+        });
         // SAFETY: `out_context` is non-null and writable.
         unsafe { *out_context = Box::into_raw(boxed).cast::<LogosModuleContext>() };
         diag::ok_result()
@@ -889,10 +929,14 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
             return;
         }
         let name = binding.module.to_string_lossy();
+        // SAFETY: `module` came from `SharedHooks::init` and is destroyed once.
+        let boxed = unsafe { Box::from_raw(module.cast::<SharedInstance<R::Instance>>()) };
+        let SharedInstance { instance, service, releases, .. } = *boxed;
+        // S6 order: service thread drained & joined, releases swept, then author destroy & Drop.
+        service.shutdown_and_join();
+        releases.sweep();
         panic::guard_destroy(&name, || {
-            // SAFETY: `module` came from `SharedHooks::init` and is destroyed once.
-            let boxed = unsafe { Box::from_raw(module.cast::<SharedInstance<R::Instance>>()) };
-            R::destroy(boxed.instance);
+            R::destroy(instance);
         });
     }
 
@@ -914,7 +958,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         let shared = unsafe { &*module.cast::<SharedInstance<R::Instance>>() };
         // SAFETY: checked non-null with nonzero length above.
         let bytes = unsafe { std::slice::from_raw_parts(configuration, len) };
-        let (r, _) =
+        let (r, g) =
             panic::guard_call(
                 &shared.fail,
                 "apply_configuration",
@@ -923,6 +967,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
                     Err(f) => diag::failure_result(&f),
                 },
             );
+        shared.maybe_report_first_panic(g);
         r
     }
 
@@ -971,7 +1016,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         };
         // SAFETY: `module` is a live `SharedInstance` from `init`.
         let shared = unsafe { &*module.cast::<SharedInstance<R::Instance>>() };
-        let (r, _) = panic::guard_call(&shared.fail, bare, || {
+        let (r, g) = panic::guard_call(&shared.fail, bare, || {
             let mut resp = match R::dispatch(&shared.instance, bare, slice) {
                 Ok(b) => b,
                 Err(f) => return diag::failure_result(&f),
@@ -990,6 +1035,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
                 Err(f) => diag::failure_result(&f),
             }
         });
+        shared.maybe_report_first_panic(g);
         r
     }
 
@@ -1010,10 +1056,11 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         let name = binding.methods.get(method).copied().unwrap_or("unknown");
         // SAFETY: `module` is a live `SharedInstance` from `init`.
         let shared = unsafe { &*module.cast::<SharedInstance<R::Instance>>() };
-        let (r, _) = panic::guard_call(&shared.fail, name, || {
+        let (r, g) = panic::guard_call(&shared.fail, name, || {
             // SAFETY: `response_owner` is non-null and `params` matches header order.
             unsafe { R::call(&shared.instance, method, response_owner, params) }
         });
+        shared.maybe_report_first_panic(g);
         r
     }
 }

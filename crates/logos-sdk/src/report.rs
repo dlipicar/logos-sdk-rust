@@ -1,0 +1,577 @@
+//! Minimal prepared `report_failure` call and per-instance release set (stepSDK-plan §3.3 S7,
+//! §3.4 Q4(a), Fable P6/P7/S4/S10).
+//!
+//! When a ready module instance catches its first panic, the SDK submits a prepared
+//! `report_failure` call on the instance's Runtime Control binding carrying fixed text
+//! (`"panic in `<method>`"`), never the panic payload. Release follows INTERFACE §2.9.1:
+//!
+//! - a call is never released from inside its own completion callback (IF l.2043): the completion
+//!   clears the response owner and hands the release off to the module thread (confined) or the
+//!   instance's service thread (shared);
+//! - release waits for any active `submit` to return before calling `vtable.release` (IF l.2039);
+//! - every entry has at most one releaser (Fable S7: take out of the set under lock);
+//! - at destroy step 4, [`ReleaseSet::sweep`] releases whatever remains before `_MODULE_destroy`
+//!   returns (IF l.2005);
+//! - if a panic is caught inside a Runtime Control end callback, the `report_failure` submission
+//!   is deferred to the service thread (Fable S10).
+
+use crate::abi::{
+    LOGOS_ASYNC_CALL_ABI_VERSION, LogosAsyncCall, LogosAsyncCallVtable, LogosAsyncCallbacks,
+    LogosAsyncOptions, LogosResponseOwner, LogosResult, LogosRuntimeControlBinding,
+};
+use crate::cbor;
+use crate::failure::ErrorCode;
+use crate::panic;
+use crate::runtime_control::logos::runtime_control::{Reason, ReportFailureRequest};
+use crate::service::{CompletionGuard, ServiceThread, is_in_rc_end_callback};
+use crate::typed::{BoundedText, Encode};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+
+/// Callback used to hand off a release task off the completion callback thread.
+pub type HandoffFn = Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> bool + Send + Sync>;
+
+/// Heap-pinned `LogosAsyncCall` slot so its address never moves while `submit`/`cancel` run
+/// outside the lock and `release` waits for `in_op == 0` (IF l.2039).
+struct PinnedCallSlot {
+    raw: *mut LogosAsyncCall,
+    state: Mutex<PinnedState>,
+    cv: Condvar,
+}
+
+struct PinnedState {
+    in_op: usize,
+    released: bool,
+}
+
+// SAFETY: Access to `raw` is strictly serialized between `submit`/`cancel` (holding `in_op > 0`)
+// and `release` (which waits for `in_op == 0`, runs `vtable.release` once, and frees `raw`).
+unsafe impl Send for PinnedCallSlot {}
+// SAFETY: As above.
+unsafe impl Sync for PinnedCallSlot {}
+
+impl PinnedCallSlot {
+    fn new(call: LogosAsyncCall) -> Arc<Self> {
+        let raw = Box::into_raw(Box::new(call));
+        Arc::new(PinnedCallSlot {
+            raw,
+            state: Mutex::new(PinnedState { in_op: 0, released: false }),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn submit(&self) {
+        let submit_fn = {
+            let mut g = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if g.released {
+                return;
+            }
+            // SAFETY: `self.raw` stays allocated until `released == true` after `in_op == 0`.
+            let vt = unsafe { (*self.raw).vtable };
+            if vt.is_null() {
+                return;
+            }
+            // SAFETY: `vt` is valid per `check_async_call`.
+            let f = unsafe { (*vt).submit };
+            g.in_op += 1;
+            f
+        };
+        if let Some(f) = submit_fn {
+            let _ = panic::catch(|| {
+                // SAFETY: `self.raw` is pinned and `in_op > 0` blocks `release` until we decrement.
+                unsafe { f(self.raw) };
+            });
+        }
+        let mut g = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.in_op -= 1;
+        if g.in_op == 0 {
+            self.cv.notify_all();
+        }
+    }
+
+    fn release_once(&self) {
+        let release_fn = {
+            let mut g = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if g.released {
+                return;
+            }
+            while g.in_op > 0 {
+                g = match self.cv.wait(g) {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+            }
+            if g.released {
+                return;
+            }
+            g.released = true;
+            // SAFETY: `self.raw` is still alive and no other thread holds `in_op`.
+            let vt = unsafe { (*self.raw).vtable };
+            if vt.is_null() {
+                None
+            } else {
+                // SAFETY: `vt` is valid per `check_async_call`.
+                unsafe { (*vt).release }
+            }
+        };
+        if let Some(f) = release_fn {
+            let _ = panic::catch(|| {
+                // SAFETY: `release` runs at most once, with no concurrent `submit`/`cancel`.
+                unsafe { f(self.raw) };
+            });
+        }
+        // SAFETY: `self.raw` was allocated by `Box::into_raw` and is never touched again.
+        unsafe {
+            drop(Box::from_raw(self.raw));
+        }
+    }
+}
+
+impl Drop for PinnedCallSlot {
+    fn drop(&mut self) {
+        // Ensure no memory leak if a slot is somehow dropped without `release_once`.
+        let released = {
+            let g = match self.state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.released
+        };
+        if !released {
+            self.release_once();
+        }
+    }
+}
+
+/// Per-instance set of live prepared calls (Fable S7: one releaser per entry, swept at destroy).
+pub struct ReleaseSet {
+    next_id: AtomicU64,
+    calls: Mutex<HashMap<u64, Arc<PinnedCallSlot>>>,
+}
+
+impl std::fmt::Debug for ReleaseSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReleaseSet").finish()
+    }
+}
+
+impl Default for ReleaseSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReleaseSet {
+    /// Creates an empty release set.
+    pub fn new() -> Self {
+        ReleaseSet { next_id: AtomicU64::new(1), calls: Mutex::new(HashMap::new()) }
+    }
+
+    fn alloc_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn insert(&self, id: u64, slot: Arc<PinnedCallSlot>) {
+        let mut g = match self.calls.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.insert(id, slot);
+    }
+
+    /// Takes entry `id` out of the set under lock and releases it outside the lock (Fable S7).
+    pub fn release_id(&self, id: u64) {
+        let slot = {
+            let mut g = match self.calls.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.remove(&id)
+        };
+        if let Some(s) = slot {
+            s.release_once();
+        }
+    }
+
+    /// Releases every prepared call still in the set (destroy step 4, IF l.2005).
+    pub fn sweep(&self) {
+        let remaining: Vec<Arc<PinnedCallSlot>> = {
+            let mut g = match self.calls.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.drain().map(|(_, s)| s).collect()
+        };
+        for slot in remaining {
+            slot.release_once();
+        }
+    }
+
+    /// Number of currently tracked prepared calls (for tests).
+    pub fn len(&self) -> usize {
+        let g = match self.calls.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.len()
+    }
+
+    /// Whether no prepared calls are tracked.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Validates a prepared `LogosAsyncCall` returned by `prepare_call`.
+unsafe fn check_async_call(call: &LogosAsyncCall) -> bool {
+    if call.vtable.is_null() || call.state.is_null() {
+        return false;
+    }
+    // SAFETY: `call.vtable` is non-null.
+    let (ver, size) = unsafe { ((*call.vtable).abi_version, (*call.vtable).struct_size) };
+    if ver != LOGOS_ASYNC_CALL_ABI_VERSION || size < size_of::<LogosAsyncCallVtable>() {
+        return false;
+    }
+    // SAFETY: extent covers `LogosAsyncCallVtable`.
+    let vt = unsafe { &*call.vtable };
+    vt.submit.is_some() && vt.cancel.is_some() && vt.release.is_some()
+}
+
+struct ReportCompletionCtx {
+    module_name: String,
+    call_id: u64,
+    releases: Weak<ReleaseSet>,
+    handoff: HandoffFn,
+}
+
+unsafe extern "C" fn report_complete_trampoline(
+    user_data: *mut c_void,
+    result: LogosResult,
+    _response_cbor: *const u8,
+    _response_cbor_len: usize,
+    mut owner: LogosResponseOwner,
+) {
+    let _ = panic::catch(|| {
+        // Clear the response owner first after reading status (IF §2.7.1, §2.9.1).
+        let code = result.code;
+        // SAFETY: `owner` is passed by value from the Runtime completion callback.
+        unsafe { owner.clear() };
+        if user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` was created by `Box::into_raw(Box::new(ReportCompletionCtx))` and
+        // `complete` is called at most once per submitted call.
+        let ctx = unsafe { Box::from_raw(user_data.cast::<ReportCompletionCtx>()) };
+        let _guard = CompletionGuard::enter(ctx.call_id);
+        if code != ErrorCode::Ok.raw() {
+            panic::log_line(&format!(
+                "{}: report_failure completed with error code {}",
+                ctx.module_name, code.0
+            ));
+        }
+        // Hand off release so we NEVER call `vtable.release` from inside this completion callback
+        // (IF l.2043). The entry stays in `ReleaseSet` until the handed-off task runs, so if the
+        // hand-off is refused at teardown, destroy's sweep still releases it (Fable S7/S8).
+        let releases = ctx.releases;
+        let call_id = ctx.call_id;
+        let _posted = (ctx.handoff)(Box::new(move || {
+            if let Some(set) = releases.upgrade() {
+                set.release_id(call_id);
+            }
+        }));
+    });
+}
+
+fn clip_utf8(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Encodes `logos.runtime_control.report_failure_request` with fixed text `reason` (Fable P7).
+pub fn encode_report_failure_request(reason: &str) -> Vec<u8> {
+    let clipped = clip_utf8(reason, 512);
+    let bounded = BoundedText::<0, 512>::new(clipped)
+        .unwrap_or_else(|_| BoundedText::<0, 512>::new("panic in module").expect("valid ASCII"));
+    let req = ReportFailureRequest { reason: Some(Reason(bounded)) };
+    let mut out = Vec::new();
+    req.encode(&mut out);
+    debug_assert!(cbor::decode(&out, &cbor::DecodeOptions::PAYLOAD).is_ok());
+    out
+}
+
+/// Submits a minimal prepared `report_failure` call on `rt_binding` (stepSDK-plan §3.4; S4, S10).
+///
+/// If called from inside a Runtime Control end callback, defers submission to `service` (Fable
+/// S10). Errors are logged and never retried.
+///
+/// # Safety
+///
+/// `rt_binding` must be null or a valid Runtime Control binding that outlives this call (and if
+/// deferred via `service`, outlives `service.shutdown_and_join()`).
+pub unsafe fn submit_report_failure(
+    module_name: &str,
+    rt_binding: *const LogosRuntimeControlBinding,
+    reason: &str,
+    releases: &Arc<ReleaseSet>,
+    handoff: &HandoffFn,
+    service: &Arc<ServiceThread>,
+) {
+    if rt_binding.is_null() {
+        return;
+    }
+    if is_in_rc_end_callback() {
+        // Fable S10: cannot invoke `prepare_call` on the binding from inside its own end callback.
+        let mod_name = module_name.to_owned();
+        let binding_addr = rt_binding as usize;
+        let reason_owned = reason.to_owned();
+        let rel = Arc::clone(releases);
+        let ho = Arc::clone(handoff);
+        let res = service.post(Box::new(move || {
+            // SAFETY: service thread is joined during destroy step 4 before `_MODULE_destroy`
+            // returns, so `rt_binding` remains valid until this task finishes.
+            unsafe {
+                submit_report_failure_now(
+                    &mod_name,
+                    binding_addr as *const LogosRuntimeControlBinding,
+                    &reason_owned,
+                    &rel,
+                    &ho,
+                );
+            }
+        }));
+        if res.is_err() {
+            panic::log_line(&format!(
+                "{module_name}: could not defer report_failure to service thread"
+            ));
+        }
+        return;
+    }
+    // SAFETY: caller guarantees `rt_binding` is valid.
+    unsafe {
+        submit_report_failure_now(module_name, rt_binding, reason, releases, handoff);
+    }
+}
+
+unsafe fn submit_report_failure_now(
+    module_name: &str,
+    rt_binding: *const LogosRuntimeControlBinding,
+    reason: &str,
+    releases: &Arc<ReleaseSet>,
+    handoff: &HandoffFn,
+) {
+    if rt_binding.is_null() {
+        return;
+    }
+    // SAFETY: `rt_binding` was validated at init and stays valid until destroy returns.
+    let vtable = unsafe { (*rt_binding).vtable };
+    if vtable.is_null() {
+        return;
+    }
+    // SAFETY: `vtable` was validated at init.
+    let Some(prepare_call) = (unsafe { (*vtable).prepare_call }) else {
+        return;
+    };
+    let payload = encode_report_failure_request(reason);
+    let call_id = releases.alloc_id();
+    let ctx_ptr = Box::into_raw(Box::new(ReportCompletionCtx {
+        module_name: module_name.to_owned(),
+        call_id,
+        releases: Arc::downgrade(releases),
+        handoff: Arc::clone(handoff),
+    }));
+    let opts = LogosAsyncOptions {
+        abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+        struct_size: size_of::<LogosAsyncOptions>(),
+        has_timeout: false,
+        timeout_ms: 0,
+    };
+    let callbacks = LogosAsyncCallbacks {
+        abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+        struct_size: size_of::<LogosAsyncCallbacks>(),
+        complete: Some(report_complete_trampoline),
+        user_data: ctx_ptr.cast::<c_void>(),
+    };
+    let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
+    let method = c"report_failure";
+    // SAFETY: all pointers are valid for the duration of `prepare_call`.
+    let r = unsafe {
+        prepare_call(
+            rt_binding,
+            method.as_ptr(),
+            payload.as_ptr(),
+            payload.len(),
+            &opts,
+            &callbacks,
+            &mut raw_call,
+        )
+    };
+    if r.code != ErrorCode::Ok.raw() {
+        // SAFETY: `prepare_call` failed so `complete` will never run; reclaim `ctx_ptr`.
+        unsafe {
+            drop(Box::from_raw(ctx_ptr));
+        }
+        panic::log_line(&format!(
+            "{module_name}: report_failure prepare_call failed with code {}",
+            r.code.0
+        ));
+        return;
+    }
+    // SAFETY: `raw_call` was populated by a successful `prepare_call`.
+    if !unsafe { check_async_call(&raw_call) } {
+        // SAFETY: invalid call handle; reclaim `ctx_ptr`.
+        unsafe {
+            drop(Box::from_raw(ctx_ptr));
+        }
+        panic::log_line(&format!("{module_name}: report_failure returned malformed async call"));
+        return;
+    }
+    let slot = PinnedCallSlot::new(raw_call);
+    releases.insert(call_id, Arc::clone(&slot));
+    slot.submit();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_report_failure_round_trips() {
+        let bytes = encode_report_failure_request("panic in `trigger_panic`");
+        let val = cbor::decode(&bytes, &cbor::DecodeOptions::PAYLOAD).unwrap();
+        assert_eq!(val.get("reason").and_then(|v| v.as_str()), Some("panic in `trigger_panic`"));
+    }
+
+    #[test]
+    fn deferred_report_failure_runs_on_service_thread_outside_rc_end_callback() {
+        use crate::abi::{LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION, LogosRuntimeControlVtable};
+        use crate::service::RcEndCallbackGuard;
+        use std::ffi::c_char;
+        use std::sync::atomic::AtomicUsize;
+
+        static PREP_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static SUB_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static REL_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+        struct MockCall {
+            cb: LogosAsyncCallbacks,
+        }
+        unsafe extern "C" fn m_sub(c: *mut LogosAsyncCall) {
+            SUB_COUNT.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: test mock state.
+            let mc = unsafe { &*(*c).state.cast::<MockCall>() };
+            if let Some(f) = mc.cb.complete {
+                let ud = mc.cb.user_data as usize;
+                std::thread::spawn(move || {
+                    // SAFETY: invoking completion with empty owner.
+                    unsafe {
+                        f(
+                            ud as *mut c_void,
+                            LogosResult::OK,
+                            std::ptr::null(),
+                            0,
+                            LogosResponseOwner::EMPTY,
+                        );
+                    }
+                });
+            }
+        }
+        unsafe extern "C" fn m_can(_: *mut LogosAsyncCall) {}
+        unsafe extern "C" fn m_rel(c: *mut LogosAsyncCall) {
+            REL_COUNT.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: freeing mock state once.
+            unsafe { drop(Box::from_raw((*c).state.cast::<MockCall>())) };
+        }
+        static M_CALL_VT: LogosAsyncCallVtable = LogosAsyncCallVtable {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncCallVtable>(),
+            submit: Some(m_sub),
+            cancel: Some(m_can),
+            release: Some(m_rel),
+        };
+        unsafe extern "C" fn m_prep(
+            _: *const LogosRuntimeControlBinding,
+            _: *const c_char,
+            _: *const u8,
+            _: usize,
+            _: *const LogosAsyncOptions,
+            cbs: *const LogosAsyncCallbacks,
+            out: *mut LogosAsyncCall,
+        ) -> LogosResult {
+            assert!(!is_in_rc_end_callback(), "must not call prepare_call inside RC end callback");
+            PREP_COUNT.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: reading callback struct and writing out call.
+            let cb = unsafe {
+                LogosAsyncCallbacks {
+                    abi_version: (*cbs).abi_version,
+                    struct_size: (*cbs).struct_size,
+                    complete: (*cbs).complete,
+                    user_data: (*cbs).user_data,
+                }
+            };
+            let st = Box::into_raw(Box::new(MockCall { cb })).cast::<c_void>();
+            // SAFETY: caller's output pointer.
+            unsafe {
+                *out = LogosAsyncCall { vtable: &M_CALL_VT, state: st };
+            }
+            LogosResult::OK
+        }
+        static M_RC_VT: LogosRuntimeControlVtable = LogosRuntimeControlVtable {
+            abi_version: LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION,
+            struct_size: size_of::<LogosRuntimeControlVtable>(),
+            call: None,
+            release_response: None,
+            subscribe: None,
+            unsubscribe: None,
+            materialize_route: None,
+            connect_remote: None,
+            release: None,
+            prepare_call: Some(m_prep),
+            observe_subscription_end: None,
+        };
+
+        PREP_COUNT.store(0, Ordering::SeqCst);
+        SUB_COUNT.store(0, Ordering::SeqCst);
+        REL_COUNT.store(0, Ordering::SeqCst);
+        let mut dummy = 1u8;
+        let rc = LogosRuntimeControlBinding { vtable: &M_RC_VT, state: (&raw mut dummy).cast() };
+        let svc = Arc::new(ServiceThread::new("s10"));
+        let rels = Arc::new(ReleaseSet::new());
+        let svc_ho = Arc::clone(&svc);
+        let ho: HandoffFn = Arc::new(move |t| svc_ho.post(t).is_ok());
+
+        {
+            let _end_cb = RcEndCallbackGuard::enter();
+            // SAFETY: `rc` outlives `svc.shutdown_and_join()` below.
+            unsafe {
+                submit_report_failure("s10", &rc, "panic in `end_cb`", &rels, &ho, &svc);
+            }
+        }
+        // Wait for async submit & completion handoff, then shut down and sweep.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while SUB_COUNT.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        svc.shutdown_and_join();
+        rels.sweep();
+        assert_eq!(PREP_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(SUB_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(REL_COUNT.load(Ordering::SeqCst), 1);
+    }
+}

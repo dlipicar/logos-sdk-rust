@@ -17,6 +17,19 @@ pub trait Provider: Send + Sync + 'static {
     fn snapshot(&self, request: t__::metrics_provider::SnapshotRequest) -> ::core::result::Result<t__::metrics_provider::SnapshotResponse, sdk__::failure::Failure>;
 }
 
+/// The confined-mode provider trait for this module (G335, INTERFACE §2.9.2).
+/// The module type need not be `Send` or `Sync`: it is created, invoked, destroyed,
+/// and dropped exclusively on its confined module thread.
+#[rustfmt::skip]
+pub trait ConfinedProvider: ::core::marker::Sized + 'static {
+    /// Initializes a confined module instance on its module thread.
+    fn init(init: sdk__::async_provider::ConfinedModuleInit) -> ::core::result::Result<Self, sdk__::failure::Failure>;
+    /// Optional teardown hook run on the module thread during destroy step 2 (Fable S6).
+    fn destroy(&self) {}
+    /// Handles `snapshot` (`metrics_provider.snapshot`) asynchronously on the confined module thread.
+    fn snapshot(self: ::std::rc::Rc<Self>, inv: sdk__::async_provider::Invocation, request: t__::metrics_provider::SnapshotRequest) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<t__::metrics_provider::SnapshotResponse, sdk__::failure::Failure>> + 'static>>;
+}
+
 /// Shared-mode runtime bridge for `logos_sdk::provider::SharedHooks<Runtime<M>>`.
 #[derive(Debug)]
 pub struct Runtime<M>(::core::marker::PhantomData<fn() -> M>);
@@ -85,6 +98,85 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 sdk__::diag::ok_result()
             }
             _ => sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "unknown typed method index"),
+        }
+    }
+}
+
+/// Confined-mode runtime bridge for `logos_sdk::async_provider::ConfinedHooks<ConfinedRuntime<M>>`.
+pub struct ConfinedRuntime<M>(::std::rc::Rc<M>);
+
+#[rustfmt::skip]
+impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRuntime<M> {
+    const HAS_EVENTS: bool = false;
+    const CONFIG_ROOTS: ::core::option::Option<sdk__::provider::ConfigurationRoots> = ::core::option::Option::None;
+    const CONFIG_LIVE: bool = false;
+
+    fn init(init: sdk__::async_provider::ConfinedModuleInit) -> ::core::result::Result<Self, sdk__::failure::Failure> {
+        M::init(init).map(|m__| ConfinedRuntime(::std::rc::Rc::new(m__)))
+    }
+
+    fn destroy(&self) { self.0.destroy(); }
+
+    fn dispatch_async(self: ::std::rc::Rc<Self>, method: ::std::string::String, params: ::std::vec::Vec<u8>, inv: sdk__::async_provider::Invocation) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<(::std::vec::Vec<u8>, bool), sdk__::failure::Failure>> + 'static>> {
+        ::std::boxed::Box::pin(async move {
+            match method.as_str() {
+                "snapshot" => {
+                    let req__ = sdk__::provider::decode_request::<t__::metrics_provider::SnapshotRequest>(&params, false)?;
+                    let resp__ = M::snapshot(::std::rc::Rc::clone(&self.0), inv, req__).await?;
+                    let bytes__ = sdk__::provider::encode_checked_response::<t__::metrics_provider::SnapshotResponse>(&resp__, false)?;
+                    ::core::result::Result::Ok((bytes__, false))
+                }
+                _ => ::core::result::Result::Err(sdk__::failure::Failure::new(sdk__::failure::ErrorCode::MethodNotFound, ::std::format!("unknown method {method}"))),
+            }
+        })
+    }
+
+    unsafe fn call_typed(self: ::std::rc::Rc<Self>, method: usize, inv: sdk__::async_provider::Invocation, response_owner: *mut sdk__::abi::LogosResponseOwner, params: &[*const ::core::ffi::c_void]) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = sdk__::abi::LogosResult> + 'static>> {
+        match method {
+            0 => {
+                let out_0__: *mut u64 = unsafe { *params[0].cast::<*mut u64>() };
+                if out_0__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
+                let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
+                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(::std::vec::Vec::new()))
+                })();
+                let mut req_val__ = match req_res__ {
+                    ::core::result::Result::Ok(v__) => v__,
+                    ::core::result::Result::Err(e__) => return ::std::boxed::Box::pin(async move { sdk__::diag::fail(sdk__::failure::ErrorCode::InvalidParams, &e__) }),
+                };
+                let req__ = match sdk__::provider::validate_request_value::<t__::metrics_provider::SnapshotRequest>(&mut req_val__, false) {
+                    ::core::result::Result::Ok(v__) => v__,
+                    ::core::result::Result::Err(f__) => return ::std::boxed::Box::pin(async move { sdk__::diag::failure_result(&f__) }),
+                };
+                let owner_addr__ = response_owner as usize;
+                let out_0_addr__ = out_0__ as usize;
+                let m__ = ::std::rc::Rc::clone(&self.0);
+                ::std::boxed::Box::pin(async move {
+                let resp__ = match M::snapshot(m__, inv, req__).await {
+                    ::core::result::Result::Ok(v__) => v__,
+                    ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),
+                };
+                let mut resp_val__ = match sdk__::provider::response_to_checked_value::<t__::metrics_provider::SnapshotResponse>(&resp__, false) {
+                    ::core::result::Result::Ok(v__) => v__,
+                    ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),
+                };
+                let mut arena__ = sdk__::arena::CallArena::new();
+                let mut loc_0__: u64 = unsafe { ::core::mem::zeroed() };
+                let out_res__: ::core::result::Result<(), ::std::string::String> = (|a__: &mut sdk__::arena::CallArena| -> ::core::result::Result<(), ::std::string::String> {
+                    { let fv__ = resp_val__.get("count").ok_or_else(|| ::std::string::String::from("missing response field"))?;
+                        loc_0__ = sdk__::convert::out_u64(fv__)?;
+                    }
+                    ::core::result::Result::Ok(())
+                })(&mut arena__);
+                if false { sdk__::wipe::Wipe::wipe(&mut resp_val__); }
+                if let ::core::result::Result::Err(e__) = out_res__ {
+                    return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
+                }
+                unsafe { *(out_0_addr__ as *mut u64) = loc_0__; }
+                unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
+                sdk__::diag::ok_result()
+                })
+            }
+            _ => ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "unknown typed method index") }),
         }
     }
 }

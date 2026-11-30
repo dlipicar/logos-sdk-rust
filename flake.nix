@@ -215,7 +215,13 @@
               cp sdk-path/shapes_module_types.rs sdk-path/shapes_module_probe.rs sdk-path/shapes_module_module.rs sdk-path/shapes_module_provider.rs \
                 $out/sdk-path/
               $g render --out sdk --sdk-path crate $d/logos.lcnbd
+              $g render --out sdk-rc --sdk-path crate $d/logos_runtime_control.lcnbd
+              $g render --async-api --out async-probe $d/conform_probe_module.lcnbd
+              $g render --async-api --out async-sensor $d/sensor_module.lcnbd
               install -Dm644 sdk/logos_types.rs $out/sdk/logos_types.rs
+              install -Dm644 sdk-rc/logos_runtime_control_types.rs $out/sdk/logos_runtime_control_types.rs
+              install -Dm644 async-probe/conform_probe_module_module.rs $out/async/conform_probe_module_module.rs
+              install -Dm644 async-sensor/sensor_module_module.rs $out/async/sensor_module_module.rs
               install -Dm644 $out/goldens/lcn_NS_description/lcn_NS_description_types.rs \
                 $out/gen/lcn_NS_description_types.rs
             ''
@@ -234,6 +240,12 @@
               same $r/sdk-path ${./tests/sdk-path/rendered} "the --sdk-path golden"
               same $r/sdk/logos_types.rs ${./crates/logos-sdk/src/generated/logos_types.rs} \
                 "the SDK's common types"
+              same $r/sdk/logos_runtime_control_types.rs ${./crates/logos-sdk/src/generated/logos_runtime_control_types.rs} \
+                "the SDK's Runtime Control types"
+              same $r/async/conform_probe_module_module.rs ${./tests/modules/conform-probe-module/src/generated/conform_probe_module_module.rs} \
+                "conform_probe_module --async-api exports"
+              same $r/async/sensor_module_module.rs ${./tests/modules/sensor-module/src/generated/sensor_module_module.rs} \
+                "sensor_module --async-api exports"
               same $r/gen/lcn_NS_description_types.rs \
                 ${./crates/logos-sdk-gen/src/generated/lcn_NS_description_types.rs} \
                 "the description reader renders itself (G602)"

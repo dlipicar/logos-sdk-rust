@@ -1,0 +1,250 @@
+//! Per-instance lazy service thread and callback markers (stepSDK-plan §3.3, §3.4; Fable P6, S8, S10).
+//!
+//! Shared mode has at most one SDK thread per instance: the service thread. It starts lazily on
+//! first need — a module that never hands off a release or defers a failure report never spawns
+//! it — and runs handed-off releases and deferred failure reports serially under `panic::catch`.
+
+use crate::panic;
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+thread_local! {
+    /// Non-zero when this thread is currently inside a prepared-call completion callback,
+    /// storing the call's unique ID so `ReleaseSet` hands off self-release (IF l.2043).
+    static ACTIVE_COMPLETION_ID: Cell<u64> = const { Cell::new(0) };
+
+    /// Nesting depth of Runtime Control subscription-end callbacks on this thread. While > 0,
+    /// `report_failure` must be deferred to the service thread (IF l.1480; Fable S10).
+    static RC_END_CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// RAII guard marking the current thread as inside a prepared-call completion callback for `id`.
+#[derive(Debug)]
+pub struct CompletionGuard {
+    prev: u64,
+}
+
+impl CompletionGuard {
+    /// Marks `id` as the active completion callback on this thread.
+    pub fn enter(id: u64) -> Self {
+        let prev = ACTIVE_COMPLETION_ID.with(|c| c.replace(id));
+        CompletionGuard { prev }
+    }
+}
+
+impl Drop for CompletionGuard {
+    fn drop(&mut self) {
+        ACTIVE_COMPLETION_ID.with(|c| c.set(self.prev));
+    }
+}
+
+/// Returns `true` if the current thread is inside the completion callback for `id`.
+pub fn is_in_completion(id: u64) -> bool {
+    id != 0 && ACTIVE_COMPLETION_ID.with(|c| c.get() == id)
+}
+
+/// RAII guard marking the current thread as inside a Runtime Control end callback (Fable S10).
+#[derive(Debug)]
+pub struct RcEndCallbackGuard {
+    _private: (),
+}
+
+impl RcEndCallbackGuard {
+    /// Increments the Runtime Control end-callback nesting depth on this thread.
+    pub fn enter() -> Self {
+        RC_END_CALLBACK_DEPTH.with(|c| c.set(c.get().saturating_add(1)));
+        RcEndCallbackGuard { _private: () }
+    }
+}
+
+impl Drop for RcEndCallbackGuard {
+    fn drop(&mut self) {
+        RC_END_CALLBACK_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
+/// Returns `true` if the current thread is inside a Runtime Control end callback.
+pub fn is_in_rc_end_callback() -> bool {
+    RC_END_CALLBACK_DEPTH.with(|c| c.get() > 0)
+}
+
+type Task = Box<dyn FnOnce() + Send + 'static>;
+
+struct QueueState {
+    tasks: VecDeque<Task>,
+    closed: bool,
+    started: bool,
+    handle: Option<JoinHandle<()>>,
+}
+
+/// Per-instance lazy serial executor thread (stepSDK-plan §3.3, Fable S8).
+pub struct ServiceThread {
+    name: String,
+    state: Arc<(Mutex<QueueState>, Condvar)>,
+}
+
+impl std::fmt::Debug for ServiceThread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceThread").field("name", &self.name).finish()
+    }
+}
+
+impl ServiceThread {
+    /// Creates an unstarted service thread handle. No OS thread is spawned until the first `post`.
+    pub fn new(module_name: impl Into<String>) -> Self {
+        ServiceThread {
+            name: module_name.into(),
+            state: Arc::new((
+                Mutex::new(QueueState {
+                    tasks: VecDeque::new(),
+                    closed: false,
+                    started: false,
+                    handle: None,
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
+
+    /// Posts `task` to the service thread, starting the thread lazily on first need.
+    ///
+    /// Returns `Err(task)` if the service thread is already closed or if the OS refused to spawn
+    /// it; the caller then applies S8's fallback (leaving releases in the destroy sweep, or
+    /// logging a deferred failure report).
+    pub fn post(&self, task: Task) -> Result<(), Task> {
+        let (lock, cv) = &*self.state;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.closed {
+            return Err(task);
+        }
+        if !guard.started {
+            let shared = Arc::clone(&self.state);
+            let thread_name = format!("lcn-svc-{}", self.name);
+            let builder = std::thread::Builder::new().name(thread_name);
+            match builder.spawn(move || service_loop(shared)) {
+                Ok(handle) => {
+                    guard.started = true;
+                    guard.handle = Some(handle);
+                }
+                Err(e) => {
+                    panic::log_line(&format!("{}: failed to start service thread: {e}", self.name));
+                    return Err(task);
+                }
+            }
+        }
+        guard.tasks.push_back(task);
+        cv.notify_one();
+        Ok(())
+    }
+
+    /// Returns `true` if the OS thread was ever started (for unit tests).
+    pub fn is_started(&self) -> bool {
+        let (lock, _) = &*self.state;
+        let guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.started
+    }
+
+    /// Closes the queue, waits for already-queued tasks to drain, and joins the service thread if
+    /// it was started. Safe to call multiple times.
+    pub fn shutdown_and_join(&self) {
+        let handle = {
+            let (lock, cv) = &*self.state;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.closed = true;
+            cv.notify_all();
+            guard.handle.take()
+        };
+        if let Some(h) = handle {
+            if h.thread().id() == std::thread::current().id() {
+                panic::fatal("service thread shutdown called from the service thread itself");
+            }
+            let _ = h.join();
+        }
+    }
+}
+
+fn service_loop(shared: Arc<(Mutex<QueueState>, Condvar)>) {
+    let (lock, cv) = &*shared;
+    loop {
+        let next = {
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            while guard.tasks.is_empty() && !guard.closed {
+                guard = match cv.wait(guard) {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+            guard.tasks.pop_front()
+        };
+        let Some(task) = next else {
+            break;
+        };
+        let _ = panic::catch(task);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn lazy_start_and_serial_drain() {
+        let svc = ServiceThread::new("test");
+        assert!(!svc.is_started(), "must not spawn until first post");
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c1 = Arc::clone(&counter);
+        let c2 = Arc::clone(&counter);
+        assert!(
+            svc.post(Box::new(move || {
+                c1.fetch_add(1, Ordering::SeqCst);
+            }))
+            .is_ok()
+        );
+        assert!(svc.is_started());
+        assert!(
+            svc.post(Box::new(move || {
+                panic!("contained in service thread");
+            }))
+            .is_ok()
+        );
+        assert!(
+            svc.post(Box::new(move || {
+                c2.fetch_add(10, Ordering::SeqCst);
+            }))
+            .is_ok()
+        );
+        svc.shutdown_and_join();
+        assert_eq!(counter.load(Ordering::SeqCst), 11);
+        assert!(svc.post(Box::new(|| {})).is_err(), "post after shutdown is refused");
+    }
+
+    #[test]
+    fn guards_nest_cleanly() {
+        assert!(!is_in_completion(42));
+        assert!(!is_in_rc_end_callback());
+        {
+            let _g1 = CompletionGuard::enter(42);
+            assert!(is_in_completion(42));
+            assert!(!is_in_completion(7));
+            let _g2 = RcEndCallbackGuard::enter();
+            assert!(is_in_rc_end_callback());
+        }
+        assert!(!is_in_completion(42));
+        assert!(!is_in_rc_end_callback());
+    }
+}

@@ -17,7 +17,10 @@
 //! The provider runtime (R3) implements [`Hooks`]; until then a module library links
 //! [`Unimplemented`], which refuses every call.
 
-use crate::abi::{LogosModuleContext, LogosModuleInitInput, LogosResponseOwner, LogosResult};
+use crate::abi::{
+    LogosAsyncProviderApi, LogosModuleContext, LogosModuleInitInput, LogosResponseOwner,
+    LogosResult,
+};
 use crate::diag;
 use crate::failure::ErrorCode;
 use std::ffi::{CStr, c_char, c_void};
@@ -109,6 +112,12 @@ pub trait Hooks {
         response_owner: *mut LogosResponseOwner,
         params: &[*const c_void],
     ) -> LogosResult;
+
+    /// `_MODULE_async_api`: returns the immutable static async provider descriptor when the
+    /// module exports the deferred surface (INTERFACE §2.9.2).
+    fn async_api(_binding: &'static Binding) -> Option<&'static LogosAsyncProviderApi> {
+        None
+    }
 }
 
 /// The hooks of a module library with no implementation behind its symbols: R2's test

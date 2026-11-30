@@ -125,8 +125,10 @@ impl<'a> Gen<'a> {
         let _ = writeln!(o, "use {} as sdk__;\n", self.ctx.sdk);
 
         self.emit_trait(&mut o)?;
+        self.emit_confined_trait(&mut o)?;
         self.emit_converters(&mut o)?;
         self.emit_runtime(&mut o)?;
+        self.emit_confined_runtime(&mut o)?;
         Ok(o)
     }
 
@@ -203,6 +205,73 @@ impl<'a> Gen<'a> {
                 "    /// Handles `{}` (`{}`).\n    \
                  fn {fn_name}(&self, request: {req_arg}) -> \
                  ::core::result::Result<{resp_ret}, sdk__::failure::Failure>;",
+                m.bare, m.name
+            );
+        }
+        let _ = writeln!(o, "}}\n");
+        Ok(())
+    }
+
+    fn emit_confined_trait(&self, o: &mut String) -> R<()> {
+        let _ = writeln!(
+            o,
+            "/// The confined-mode provider trait for this module (G335, INTERFACE §2.9.2).\n\
+             /// The module type need not be `Send` or `Sync`: it is created, invoked, destroyed,\n\
+             /// and dropped exclusively on its confined module thread."
+        );
+        let _ = writeln!(
+            o,
+            "#[rustfmt::skip]\npub trait ConfinedProvider: ::core::marker::Sized + 'static {{"
+        );
+        if let Some(cfg_ty) = &self.ctx.config_root_ty {
+            let _ = writeln!(
+                o,
+                "    /// Initializes a confined module instance on its module thread with its checked configuration.\n    \
+                 fn init(init: sdk__::async_provider::ConfinedModuleInit, config: t__::configuration::{cfg_ty}) -> \
+                 ::core::result::Result<Self, sdk__::failure::Failure>;"
+            );
+        } else {
+            let _ = writeln!(
+                o,
+                "    /// Initializes a confined module instance on its module thread.\n    \
+                 fn init(init: sdk__::async_provider::ConfinedModuleInit) -> \
+                 ::core::result::Result<Self, sdk__::failure::Failure>;"
+            );
+        }
+        let _ = writeln!(
+            o,
+            "    /// Optional teardown hook run on the module thread during destroy step 2 (Fable S6).\n    \
+             fn destroy(&self) {{}}"
+        );
+        if let (Some(cfg), Some(cfg_ty)) = (&self.d.configuration, &self.ctx.config_root_ty) {
+            if cfg.live {
+                let _ = writeln!(
+                    o,
+                    "    /// Applies a live configuration update on the module thread (CONFIG §8).\n    \
+                     fn apply_configuration(&self, config: t__::configuration::{cfg_ty}) -> \
+                     ::core::result::Result<(), sdk__::failure::Failure>;"
+                );
+            }
+        }
+        for m in &self.d.surface.methods {
+            let fn_name = Self::method_ident(&m.bare);
+            let req_ty = self.decl_rust_path(m.doc as usize, &m.request)?;
+            let resp_ty = self.decl_rust_path(m.doc as usize, &m.response)?;
+            let req_arg = if m.sensitive_request {
+                format!("sdk__::wipe::Sensitive<{req_ty}>")
+            } else {
+                req_ty
+            };
+            let resp_ret = if m.sensitive_response {
+                format!("sdk__::wipe::Sensitive<{resp_ty}>")
+            } else {
+                resp_ty
+            };
+            let _ = writeln!(
+                o,
+                "    /// Handles `{}` (`{}`) asynchronously on the confined module thread.\n    \
+                 fn {fn_name}(self: ::std::rc::Rc<Self>, inv: sdk__::async_provider::Invocation, request: {req_arg}) -> \
+                 ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<{resp_ret}, sdk__::failure::Failure>> + 'static>>;",
                 m.bare, m.name
             );
         }
@@ -1256,16 +1325,129 @@ impl<'a> Gen<'a> {
                 .iter()
                 .find(|s| s.name == cm.name)
                 .ok_or_else(|| format!("provider_gen: CMethod {} not in surface", cm.name))?;
-            self.emit_call_arm(o, idx, cm, sc)?;
+            self.emit_call_arm(o, idx, cm, sc, false)?;
         }
         let _ = writeln!(
             o,
-            "            _ => sdk__::diag::fail(sdk__::failure::ErrorCode::Module, \"unknown typed method index\"),\n        }}\n    }}\n}}"
+            "            _ => sdk__::diag::fail(sdk__::failure::ErrorCode::Module, \"unknown typed method index\"),\n        }}\n    }}\n}}\n"
         );
         Ok(())
     }
 
-    fn emit_call_arm(&self, o: &mut String, idx: usize, cm: &CMethod, sc: &SurfaceCall) -> R<()> {
+    fn emit_confined_runtime(&self, o: &mut String) -> R<()> {
+        let declares_events = !self.d.surface.events.is_empty();
+        let config_roots = if self.d.configuration.is_some() {
+            "::core::option::Option::Some(t__::configuration::ROOTS)"
+        } else {
+            "::core::option::Option::None"
+        };
+        let config_live = self.d.configuration.as_ref().map(|c| c.live).unwrap_or(false);
+        let _ = writeln!(
+            o,
+            "/// Confined-mode runtime bridge for `logos_sdk::async_provider::ConfinedHooks<ConfinedRuntime<M>>`.\n\
+             pub struct ConfinedRuntime<M>(::std::rc::Rc<M>);\n\n\
+             #[rustfmt::skip]\n\
+             impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRuntime<M> {{\n    \
+             const HAS_EVENTS: bool = {declares_events};\n    \
+             const CONFIG_ROOTS: ::core::option::Option<sdk__::provider::ConfigurationRoots> = {config_roots};\n    \
+             const CONFIG_LIVE: bool = {config_live};\n"
+        );
+
+        // init
+        if let Some(cfg_ty) = &self.ctx.config_root_ty {
+            let _ = writeln!(
+                o,
+                "    fn init(mut init: sdk__::async_provider::ConfinedModuleInit) -> ::core::result::Result<Self, sdk__::failure::Failure> {{\n        \
+                 let raw__ = init.configuration.as_deref().ok_or_else(|| sdk__::failure::Failure::new(sdk__::failure::ErrorCode::InvalidParams, \"the module declares a configuration\"))?;\n        \
+                 let (cfg__, rev__) = sdk__::provider::check_configuration_input::<t__::configuration::{cfg_ty}>(raw__, &t__::configuration::ROOTS)?;\n        \
+                 init.configuration_revision = ::core::option::Option::Some(rev__);\n        \
+                 M::init(init, cfg__).map(|m__| ConfinedRuntime(::std::rc::Rc::new(m__)))\n    }}\n"
+            );
+        } else {
+            let _ = writeln!(
+                o,
+                "    fn init(init: sdk__::async_provider::ConfinedModuleInit) -> ::core::result::Result<Self, sdk__::failure::Failure> {{\n        \
+                 M::init(init).map(|m__| ConfinedRuntime(::std::rc::Rc::new(m__)))\n    }}\n"
+            );
+        }
+
+        // destroy
+        let _ = writeln!(o, "    fn destroy(&self) {{ self.0.destroy(); }}\n");
+
+        // apply_configuration
+        if let (Some(cfg), Some(cfg_ty)) = (&self.d.configuration, &self.ctx.config_root_ty) {
+            if cfg.live {
+                let _ = writeln!(
+                    o,
+                    "    fn apply_configuration(&self, bytes: &[u8]) -> ::core::result::Result<(), sdk__::failure::Failure> {{\n        \
+                     let (cfg__, _) = sdk__::provider::check_configuration_input::<t__::configuration::{cfg_ty}>(bytes, &t__::configuration::ROOTS)?;\n        \
+                     self.0.apply_configuration(cfg__)\n    }}\n"
+                );
+            }
+        }
+
+        // dispatch_async
+        let _ = writeln!(
+            o,
+            "    fn dispatch_async(self: ::std::rc::Rc<Self>, method: ::std::string::String, params: ::std::vec::Vec<u8>, inv: sdk__::async_provider::Invocation) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<(::std::vec::Vec<u8>, bool), sdk__::failure::Failure>> + 'static>> {{\n        \
+             ::std::boxed::Box::pin(async move {{\n            \
+             match method.as_str() {{"
+        );
+        for m in &self.d.surface.methods {
+            let bare_lit = lit(&m.bare);
+            let fn_name = Self::method_ident(&m.bare);
+            let req_ty = self.decl_rust_path(m.doc as usize, &m.request)?;
+            let resp_ty = self.decl_rust_path(m.doc as usize, &m.response)?;
+            let sreq = m.sensitive_request;
+            let sresp = m.sensitive_response;
+            let pass_req = if sreq { "sdk__::wipe::Sensitive::new(req__)" } else { "req__" };
+            let ref_resp = if sresp { "resp__.expose()" } else { "&resp__" };
+            let _ = writeln!(
+                o,
+                "                {bare_lit} => {{\n                    \
+                 let req__ = sdk__::provider::decode_request::<{req_ty}>(&params, {sreq})?;\n                    \
+                 let resp__ = M::{fn_name}(::std::rc::Rc::clone(&self.0), inv, {pass_req}).await?;\n                    \
+                 let bytes__ = sdk__::provider::encode_checked_response::<{resp_ty}>({ref_resp}, {sresp})?;\n                    \
+                 ::core::result::Result::Ok((bytes__, {sresp}))\n                }}"
+            );
+        }
+        let _ = writeln!(
+            o,
+            "                _ => ::core::result::Result::Err(sdk__::failure::Failure::new(sdk__::failure::ErrorCode::MethodNotFound, ::std::format!(\"unknown method {{method}}\"))),\n            }}\n        }})\n    }}\n"
+        );
+
+        // call_typed
+        let calls: Vec<&CMethod> = self.d.c.methods.iter().filter(|m| m.call.is_some()).collect();
+        let _ = writeln!(
+            o,
+            "    unsafe fn call_typed(self: ::std::rc::Rc<Self>, method: usize, inv: sdk__::async_provider::Invocation, response_owner: *mut sdk__::abi::LogosResponseOwner, params: &[*const ::core::ffi::c_void]) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = sdk__::abi::LogosResult> + 'static>> {{\n        \
+             match method {{"
+        );
+        for (idx, cm) in calls.iter().enumerate() {
+            let sc = self
+                .d
+                .surface
+                .methods
+                .iter()
+                .find(|s| s.name == cm.name)
+                .ok_or_else(|| format!("provider_gen: CMethod {} not in surface", cm.name))?;
+            self.emit_call_arm(o, idx, cm, sc, true)?;
+        }
+        let _ = writeln!(
+            o,
+            "            _ => ::std::boxed::Box::pin(async {{ sdk__::diag::fail(sdk__::failure::ErrorCode::Module, \"unknown typed method index\") }}),\n        }}\n    }}\n}}"
+        );
+        Ok(())
+    }
+
+    fn emit_call_arm(
+        &self,
+        o: &mut String,
+        idx: usize,
+        cm: &CMethod,
+        sc: &SurfaceCall,
+        confined: bool,
+    ) -> R<()> {
         let fn_name = Self::method_ident(&sc.bare);
         let req_ty = self.decl_rust_path(sc.doc as usize, &sc.request)?;
         let resp_ty = self.decl_rust_path(sc.doc as usize, &sc.response)?;
@@ -1283,14 +1465,23 @@ impl<'a> Gen<'a> {
         let _ = writeln!(o, "            {idx} => {{");
 
         // 1. Check EVERY output pointer is non-null BEFORE doing any work or touching any output.
+        let mut out_addrs = Vec::new();
         for &(pi, p) in &rest {
             if p.role == "response" || p.role == "response-member" {
                 let pty = self.param_rust_type(p)?;
+                let ret_null = if confined {
+                    "::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, \"null output parameter\") })"
+                } else {
+                    "sdk__::diag::fail(sdk__::failure::ErrorCode::Module, \"null output parameter\")"
+                };
                 let _ = writeln!(
                     o,
                     "                let out_{pi}__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }};\n                \
-                     if out_{pi}__.is_null() {{ return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, \"null output parameter\"); }}"
+                     if out_{pi}__.is_null() {{ return {ret_null}; }}"
                 );
+                if confined {
+                    out_addrs.push((pi, pty));
+                }
             }
         }
 
@@ -1479,29 +1670,57 @@ impl<'a> Gen<'a> {
                 );
             }
         }
+        let ret_err_e = if confined {
+            "return ::std::boxed::Box::pin(async move { sdk__::diag::fail(sdk__::failure::ErrorCode::InvalidParams, &e__) })"
+        } else {
+            "return sdk__::diag::fail(sdk__::failure::ErrorCode::InvalidParams, &e__)"
+        };
+        let ret_err_f = if confined {
+            "return ::std::boxed::Box::pin(async move { sdk__::diag::failure_result(&f__) })"
+        } else {
+            "return sdk__::diag::failure_result(&f__)"
+        };
         let _ = writeln!(
             o,
             "                }})();\n                \
              let mut req_val__ = match req_res__ {{\n                    \
                  ::core::result::Result::Ok(v__) => v__,\n                    \
-                 ::core::result::Result::Err(e__) => return sdk__::diag::fail(sdk__::failure::ErrorCode::InvalidParams, &e__),\n                }};\n                \
+                 ::core::result::Result::Err(e__) => {ret_err_e},\n                }};\n                \
              let req__ = match sdk__::provider::validate_request_value::<{req_ty}>(&mut req_val__, {sreq}) {{\n                    \
                  ::core::result::Result::Ok(v__) => v__,\n                    \
-                 ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};"
+                 ::core::result::Result::Err(f__) => {ret_err_f},\n                }};"
         );
 
         // 3. Call handler
         let pass_req = if sreq { "sdk__::wipe::Sensitive::new(req__)" } else { "req__" };
         let ref_resp = if sresp { "resp__.expose()" } else { "&resp__" };
-        let _ = writeln!(
-            o,
-            "                let resp__ = match instance.{fn_name}({pass_req}) {{\n                    \
-                 ::core::result::Result::Ok(v__) => v__,\n                    \
-                 ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};\n                \
-             let mut resp_val__ = match sdk__::provider::response_to_checked_value::<{resp_ty}>({ref_resp}, {sresp}) {{\n                    \
-                 ::core::result::Result::Ok(v__) => v__,\n                    \
-                 ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};"
-        );
+        if confined {
+            let _ = writeln!(o, "                let owner_addr__ = response_owner as usize;");
+            for (pi, _) in &out_addrs {
+                let _ = writeln!(o, "                let out_{pi}_addr__ = out_{pi}__ as usize;");
+            }
+            let _ = writeln!(
+                o,
+                "                let m__ = ::std::rc::Rc::clone(&self.0);\n                \
+                 ::std::boxed::Box::pin(async move {{\n                \
+                 let resp__ = match M::{fn_name}(m__, inv, {pass_req}).await {{\n                    \
+                     ::core::result::Result::Ok(v__) => v__,\n                    \
+                     ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};\n                \
+                 let mut resp_val__ = match sdk__::provider::response_to_checked_value::<{resp_ty}>({ref_resp}, {sresp}) {{\n                    \
+                     ::core::result::Result::Ok(v__) => v__,\n                    \
+                     ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};"
+            );
+        } else {
+            let _ = writeln!(
+                o,
+                "                let resp__ = match instance.{fn_name}({pass_req}) {{\n                    \
+                     ::core::result::Result::Ok(v__) => v__,\n                    \
+                     ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};\n                \
+                 let mut resp_val__ = match sdk__::provider::response_to_checked_value::<{resp_ty}>({ref_resp}, {sresp}) {{\n                    \
+                     ::core::result::Result::Ok(v__) => v__,\n                    \
+                     ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),\n                }};"
+            );
+        }
 
         // 4. Write response into local C temps using a CallArena; commit ONLY on success!
         let _ = writeln!(o, "                let mut arena__ = sdk__::arena::CallArena::new();");
@@ -1509,11 +1728,16 @@ impl<'a> Gen<'a> {
         for &(pi, p) in &rest {
             if p.role == "response" || p.role == "response-member" {
                 let target_ty = self.out_pointee_rust_type(p)?;
+                let pty = self.param_rust_type(p)?;
                 let _ = writeln!(
                     o,
                     "                let mut loc_{pi}__: {target_ty} = unsafe {{ ::core::mem::zeroed() }};"
                 );
-                commits.push(format!("unsafe {{ *out_{pi}__ = loc_{pi}__; }}"));
+                if confined {
+                    commits.push(format!("unsafe {{ *(out_{pi}_addr__ as {pty}) = loc_{pi}__; }}"));
+                } else {
+                    commits.push(format!("unsafe {{ *out_{pi}__ = loc_{pi}__; }}"));
+                }
             }
         }
         let _ = writeln!(
@@ -1666,6 +1890,13 @@ impl<'a> Gen<'a> {
             }
             let _ = writeln!(o, "                    ::core::result::Result::Ok(())");
         }
+        let owner_commit = if confined {
+            "unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }"
+        } else {
+            "unsafe { *response_owner = arena__.into_owner(); }"
+        };
+        let close_block =
+            if confined { "                })\n            }" } else { "            }" };
         let _ = writeln!(
             o,
             "                }})(&mut arena__);\n                \
@@ -1673,8 +1904,8 @@ impl<'a> Gen<'a> {
              if let ::core::result::Result::Err(e__) = out_res__ {{\n                    \
                  return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);\n                }}\n                \
              {}\n                \
-             unsafe {{ *response_owner = arena__.into_owner(); }}\n                \
-             sdk__::diag::ok_result()\n            }}",
+             {owner_commit}\n                \
+             sdk__::diag::ok_result()\n{close_block}",
             commits.join(" ")
         );
         Ok(())

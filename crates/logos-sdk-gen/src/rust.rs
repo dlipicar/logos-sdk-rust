@@ -38,11 +38,13 @@ pub struct Settings {
     /// The path generated code names the SDK by: `::logos_sdk` unless the crate reaches it
     /// through a re-export.
     pub sdk_path: String,
+    /// Export `_MODULE_async_api` (INTERFACE §2.9.2) in `<stem>_module.rs`, `.exports`, and `.map`.
+    pub async_api: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { sdk_path: "::logos_sdk".into() }
+        Settings { sdk_path: "::logos_sdk".into(), async_api: false }
     }
 }
 
@@ -98,6 +100,7 @@ pub struct Rendered {
 struct Renderer<'a> {
     d: &'a Description,
     sdk: String,
+    async_api: bool,
     allow_indexed_fallback: bool,
     tys: Vec<Ty<'a>>,
     at: HashMap<(usize, String, Vec<Segment>), usize>,
@@ -130,6 +133,7 @@ pub fn render(d: &Description, settings: &Settings) -> R<Rendered> {
     let mut r = Renderer {
         d,
         sdk: settings.sdk_path.clone(),
+        async_api: settings.async_api,
         allow_indexed_fallback: false,
         tys: Vec::new(),
         at: HashMap::new(),
@@ -1109,6 +1113,7 @@ impl<'a> Renderer<'a> {
         let mut cr = Renderer {
             d: &dummy,
             sdk: self.sdk.clone(),
+            async_api: false,
             allow_indexed_fallback: true,
             tys: Vec::new(),
             at: HashMap::new(),
@@ -1469,6 +1474,18 @@ impl<'a> Renderer<'a> {
                 o,
                 "/// `{n}` (INTERFACE §2.6).\n#[rustfmt::skip]\n#[unsafe(no_mangle)]\n{f}\n"
             );
+        }
+        if self.async_api {
+            if let Some(sym) = &b.async_api {
+                let _ = writeln!(
+                    o,
+                    "/// `{sym}` (INTERFACE §2.9.2).\n#[rustfmt::skip]\n#[unsafe(no_mangle)]\n\
+                     pub extern \"C\" fn {sym}() -> *const {a}logos_async_provider_api_t {{\n    \
+                     match {hook}::async_api(&BINDING) {{\n        \
+                     {OPT}::Some(p) => p,\n        \
+                     {OPT}::None => ::core::ptr::null(),\n    }}\n}}\n"
+                );
+            }
         }
         Ok(Some(o))
     }

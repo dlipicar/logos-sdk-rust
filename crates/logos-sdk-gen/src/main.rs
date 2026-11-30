@@ -29,17 +29,23 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: logos-sdk-gen render [--out DIR] [--sdk-path PATH] [--check] FILE.lcnbd";
+    "usage: logos-sdk-gen render [--out DIR] [--sdk-path PATH] [--async-api] [--check] FILE.lcnbd";
 
 /// The export lists of a binding: the kit's two formats (G341), symbols in the description's
 /// order.
-fn export_lists(stem: &str, b: &model::Binding) -> (String, String) {
+fn export_lists(stem: &str, b: &model::Binding, async_api: bool) -> (String, String) {
     let mut exports = format!("# {stem}.exports: rendered by logos-sdk-gen. Do not edit.\n");
     let mut map =
         format!("/* {stem}.map: rendered by logos-sdk-gen. Do not edit. */\n{{\n  global:\n");
     for s in &b.exports {
         exports.push_str(&format!("_{}\n", s.name));
         map.push_str(&format!("    {};\n", s.name));
+    }
+    if async_api {
+        if let Some(sym) = &b.async_api {
+            exports.push_str(&format!("_{sym}\n"));
+            map.push_str(&format!("    {sym};\n"));
+        }
     }
     map.push_str("  local: *;\n};\n");
     (exports, map)
@@ -64,7 +70,7 @@ fn files(
         out.push((format!("{stem}_provider.rs"), provider));
     }
     if let Some(b) = &d.binding {
-        let (exports, map) = export_lists(stem, b);
+        let (exports, map) = export_lists(stem, b, settings.async_api);
         out.push((format!("{stem}.exports"), exports));
         out.push((format!("{stem}.map"), map));
     }
@@ -84,6 +90,7 @@ fn run(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--out" => out = PathBuf::from(it.next().ok_or(USAGE)?),
             "--sdk-path" => settings.sdk_path = it.next().ok_or(USAGE)?.clone(),
+            "--async-api" => settings.async_api = true,
             "--check" => check = true,
             _ if a.starts_with("--") || input.is_some() => return Err(USAGE.into()),
             _ => input = Some(PathBuf::from(a)),

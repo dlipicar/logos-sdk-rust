@@ -26,14 +26,19 @@
 pub mod abi;
 pub mod alloc;
 pub mod arena;
+pub mod async_provider;
 pub mod cbor;
 pub mod convert;
 pub mod diag;
+pub mod executor;
 pub mod failure;
+pub mod lanes;
 pub mod module;
 pub mod panic;
 pub mod provider;
+pub mod report;
 pub mod schema;
+pub mod service;
 pub mod typed;
 pub mod wipe;
 
@@ -42,6 +47,12 @@ pub mod wipe;
 #[rustfmt::skip]
 #[path = "generated/logos_types.rs"]
 pub mod common;
+
+/// [SPEC RUNTIME §9.3] Runtime Control contract types, rendered from `logos_runtime_control.lcnbd`
+/// by `logos-sdk-gen render --sdk-path crate` (stepSDK-plan §3.4 S4, §3.5).
+#[rustfmt::skip]
+#[path = "generated/logos_runtime_control_types.rs"]
+pub mod runtime_control;
 
 /// The common schema's description, `logos_common.lcnbd`, as `lcn-gen describe --common` writes
 /// it at the core revision the SDK pins; a check compares it with core's. Its context is the
