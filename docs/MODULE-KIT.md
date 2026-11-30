@@ -1,0 +1,120 @@
+# Logos Rust Module Kit (`MODULE-KIT`) Guide
+
+This guide explains how to author, build, test, and package Logos modules using `logos-sdk-rust`
+(stepSDK-plan §3, §6, §7.1 R6).
+
+## 1. Toolchain & Dependencies
+
+- **Pinned toolchain:** Rust `1.100.0` (edition 2024), with an **MSRV of `1.85.0`**.
+- **Dependencies:** `logos-sdk` depends on **`std` only** — no `serde`, no `libc`, no proc-macro
+  crates, no async runtime crates.
+- **No author `unsafe`:** Every `extern "C"` entry point, callback trampoline, and C-ABI conversion
+  lives in `logos-sdk` or in renderer-generated code under `generated/`. Author code sets
+  `#![deny(unsafe_code)]` at the crate root and `#[allow(unsafe_code)]` only on `mod generated;`,
+  enforced by `logos-rust-lint`.
+
+## 2. Generating Bindings
+
+1. Describe your CDDL contract with `lcn-common describe` (from `logos-sdk-common`):
+   ```sh
+   lcn-common describe --out:generated --module:my_module contracts/my_module.cddl
+   ```
+2. Render Rust bindings with `logos-sdk-gen`:
+   ```sh
+   logos-sdk-gen render --out src/generated generated/my_module.lcnbd
+   # Add --async-api for confined / deferred providers exporting `_MODULE_async_api`:
+   logos-sdk-gen render --async-api --out src/generated generated/my_module.lcnbd
+   ```
+   This writes:
+   - `<stem>_types.rs`: typed structs/enums, deterministic CBOR codec, schema validators, `Event`
+     impls, and `repr(C)` mirrors.
+   - `<stem>_provider.rs`: both `Provider` (shared mode) and `ConfinedProvider` (confined mode).
+   - `<stem>_client.rs`: typed consumer `Client` (`call`, `<method>_async`, `prepare_<method>`,
+     `subscribe_<event>`).
+   - `<stem>_module.rs`, `<stem>.exports`, `<stem>.map`: exported C ABI symbols and export lists.
+
+Commit generated files and check freshness in CI with `logos-sdk-gen render --check`.
+
+## 3. Shared Mode vs. Confined Mode
+
+### Shared Mode (`SharedHooks<Runtime<MyModule>>`)
+- Your module type must be `Send + Sync + 'static`; handlers take `&self` and run directly on the
+  calling thread (INTERFACE §2.8).
+- **Re-entrancy rule (INTERFACE l.1924):** Direct event subscribers may re-enter your module on the
+  publishing thread. **Never call `services.publish(...)` while holding your own plain `Mutex`.**
+- The per-instance **service thread** starts lazily on first need (handed-off prepared-call
+  releases, deferred failure reports). A provider that never needs it spawns zero SDK threads.
+
+### Confined Mode (`ConfinedHooks<ConfinedRuntime<MyModule>>`)
+- Export `_MODULE_async_api` (`logos-sdk-gen render --async-api`).
+- Each instance owns one module thread running the SDK's single-thread `std::task::Wake` executor.
+  Your module type may be `!Send` (e.g. `Cell`, `RefCell`, `Rc`) — it is created, invoked,
+  destroyed, and dropped exclusively on its module thread.
+- Use `services.poster()` (`Send + Clone`) to post closures back from external threads. Posts after
+  destroy are refused and dropped on the posting thread (G440).
+- **G337 Publish Departure (Appendix A.4):** `services.publish(&ev)` enqueues into a dedicated
+  publisher thread bounded at **64 events or 1 MiB**, returning `Ok(())` on enqueue or
+  `Err(NOT_READY)` when full — it reports enqueue status, not the Runtime callback's answer. Use
+  `services.publish_async(&ev).await` when you need the Runtime's delivery status.
+- **No blocking calls on the module thread:** Synchronous `Route::call_*` and `RouteSet::call_rc_*`
+  are refused with `NOT_READY` on a confined module thread to prevent deadlocks; use async
+  `<method>_async(...).await` or `prepare_*`.
+
+## 4. Blocking Lanes
+
+Long-running or CPU-bound work (proofs, Argon2id, blocking C FFI) runs on named **lanes** created
+via `services.add_lane(LaneConfig { ... })`:
+- Configure `workers`, `queue_bound`, `on_full` (`FullQueuePolicy::Wait` or `Refuse`), and
+  `on_destroy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception for
+  libraries that cannot stop and run in their own process).
+- On a `Wait` lane, backpressure blocks the submitting thread (which on a direct route is the
+  consumer's thread).
+- Blocking handlers **should periodically check `inv.is_cancelled()`** so Runtime drains finish
+  without hitting forced teardown.
+- Queued jobs cancelled before a worker picks them up are removed and answered `CANCELLED`.
+
+## 5. Unified 5-Step Destroy Order (Fable S6)
+
+Before `_MODULE_destroy` returns, both shared and confined modes execute:
+1. Request teardown cancellation on every outstanding async invocation (G338).
+2. Run the author's `destroy(&self)` (on the module thread in confined mode, where posted
+   completions and publication replies still run — stop your underlying library here).
+3. Close all lanes (queued jobs answered `NOT_READY`, running jobs joined or detached), then wait
+   up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
+4. Drain queued events and join the publisher thread (confined), close the post gate and drop
+   remaining suspended tasks, join the module thread and service thread, and sweep any remaining
+   prepared calls/routes in `ReleaseSet`.
+5. Drop the module value (`Drop`) as the very last code seeing the module.
+
+## 6. Panic Policy & Process Placement (Q4(a))
+
+Every ABI entry, trampoline, lane worker, executor task, publisher, and service thread runs under
+`catch_unwind`:
+- On the first caught panic in a ready instance: the failing call answers `MODULE_ERROR`, the
+  instance enters the failed state (every subsequent call answers `MODULE_ERROR`, queued lane jobs
+  drain as `MODULE_ERROR`, running lane job results are replaced with `MODULE_ERROR`, and author
+  posted closures are skipped), and the SDK submits one prepared `report_failure` call to Runtime
+  Control carrying fixed text `"panic in \`<method>\`"` — never the panic payload.
+- Marked fields use `Sensitive<T>`, which prints no value in `Debug`/`Display` and wipes on drop.
+- **Abort profiles:** A crate built with `panic = "abort"` cannot unwind. Place it in its own
+  process (`hosted_dynamic` / `placement = "process"`), never in `direct_dynamic`.
+
+## 7. Consumers (`RouteSet` & Typed Clients)
+
+- Create a `RouteSet` from `init.services` (`RouteSet::new` / `RouteSet::new_confined`).
+- Open routes with `set.open_route(contract_root, schema_cbor, cardinality, on_route_end)` and
+  wrap each `Route` in the generated `<stem>_client::Client::new(route)`.
+- Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
+  drains queued events and ends the subscription with `MODULE_ERROR`.
+- `PreparedCall` and `AsyncCall<T>` handle all four INTERFACE §2.9.1 release cases automatically
+  (including dropping inside a completion callback via hand-off, wiping unconsumed marked results,
+  and sweeping forgotten calls on `RouteSet::close()`).
+
+## 8. Packaging & Checks
+
+Use `logos-sdk-rust.lib.mkLogosRustModule` in your module flake:
+- Links Linux `cdylib`s with `-Wl,-z,defs`.
+- Runs `logos-module-check` (§4.4: no `libstdc++.so.6` unless `--shared-runtime --placement process`,
+  exact exports, zero `STB_GNU_UNIQUE`, glibc floor, versioned undefineds, no `STATIC_TLS`/
+  `TEXTREL`, `/nix/store` `RUNPATH`, non-executable `GNU_STACK`).
+- Runs `logos-rust-lint` on author sources and `lcn-conform check` on the built artifact.

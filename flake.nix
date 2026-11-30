@@ -493,6 +493,80 @@
               cp report.txt $out/
             '';
 
+          logosModuleCheck = pkgs.writeScriptBin "logos-module-check" ''
+            #!${pkgs.python3}/bin/python3
+            ${builtins.readFile ./tools/logos-module-check.py}
+          '';
+
+          logosRustLint = pkgs.writeScriptBin "logos-rust-lint" ''
+            #!${pkgs.python3}/bin/python3
+            ${builtins.readFile ./tools/logos-rust-lint.py}
+          '';
+
+          mkLogosRustModule = import ./nix/mkLogosRustModule.nix {
+            inherit
+              pkgs
+              lcnConform
+              logosModuleCheck
+              logosRustLint
+              ;
+            toolchain = toolchains."1.100.0";
+          };
+
+          # [stepSDK-plan §3.7, §4.4, §7.1 R6] Run §4.4 binary checks across every built Rust test
+          # module (NEEDED, exact exports, zero STB_GNU_UNIQUE, glibc floor, versioned undefineds,
+          # no STATIC_TLS/TEXTREL, RUNPATH /nix/store only, non-exec GNU_STACK).
+          moduleCheck =
+            version:
+            let
+              isLinux = pkgs.stdenv.hostPlatform.isLinux;
+              ext = if isLinux then "map" else "exports";
+              glibcFloor = if isLinux then pkgs.glibc.version else null;
+              floorFlag = lib.optionalString (glibcFloor != null) "--glibc-floor ${glibcFloor}";
+              g = ./tests/goldens/rendered;
+            in
+            pkgs.runCommand "logos-sdk-rust-module-check-${version}" {
+              nativeBuildInputs = [
+                logosModuleCheck
+                pkgs.python3
+              ] ++ lib.optional isLinux pkgs.binutils;
+            } ''
+              set -euo pipefail
+              lib=${built.${version}}/lib
+              {
+                echo "== logos-module-check (rustc ${version}${lib.optionalString (glibcFloor != null) "; glibc floor ${glibcFloor}"})"
+                for m in meter_module shapes_module tuner_module metrics_only_module idle_module coverage_module; do
+                  logos-module-check "$lib/lib''${m}${dylib}" \
+                    --exports "${g}/''${m}/''${m}.${ext}" \
+                    --lang rust --placement direct ${floorFlag}
+                done
+                logos-module-check "$lib/libsensor_module${dylib}" \
+                  --exports "${g}/sensor_module/sensor_module.${ext}" \
+                  --async-api-symbol logos_sensor_module_MODULE_async_api \
+                  --lang rust --placement direct ${floorFlag}
+                logos-module-check "$lib/libconform_probe_module${dylib}" \
+                  --exports "${g}/conform_probe_module/conform_probe_module.${ext}" \
+                  --async-api-symbol logos_conform_probe_module_MODULE_async_api \
+                  --lang rust --placement direct ${floorFlag}
+                logos-module-check "$lib/libwatch_module${dylib}" \
+                  --exports "${./tests/modules/watch-module/src/generated}/watch_module.${ext}" \
+                  --lang rust --placement direct ${floorFlag}
+              } 2>&1 | tee report.txt
+              mkdir -p $out
+              cp report.txt $out/
+            '';
+
+          rustLint = pkgs.runCommand "logos-sdk-rust-lint" {
+            nativeBuildInputs = [ logosRustLint ];
+          } ''
+            set -euo pipefail
+            {
+              logos-rust-lint ${./template/src}
+            } 2>&1 | tee report.txt
+            mkdir -p $out
+            cp report.txt $out/
+          '';
+
           fmt = cargoDerivation {
             name = "logos-sdk-rust-fmt";
             toolchain = lintToolchain;
@@ -517,6 +591,9 @@
             descriptions
             descTools
             rendered
+            logosModuleCheck
+            logosRustLint
+            mkLogosRustModule
             ;
           checks = {
             inherit
@@ -526,6 +603,7 @@
               differential
               goldensCurrent
               validators
+              rustLint
               ;
             "test-1.100.0" = built."1.100.0";
             "test-1.85.0" = built."1.85.0";
@@ -539,6 +617,8 @@
             "exports-1.85.0" = exportsCheck "1.85.0";
             "conform-1.100.0" = conform "1.100.0";
             "conform-1.85.0" = conform "1.85.0";
+            "module-check-1.100.0" = moduleCheck "1.100.0";
+            "module-check-1.85.0" = moduleCheck "1.85.0";
           };
         };
 
@@ -552,10 +632,21 @@
         msrv = bySystem.${system}.built."1.85.0";
         kit-verdicts = bySystem.${system}.kitVerdicts;
         logos-sdk-gen = bySystem.${system}.gen;
+        logos-module-check = bySystem.${system}.logosModuleCheck;
+        logos-rust-lint = bySystem.${system}.logosRustLint;
         descriptions = bySystem.${system}.descriptions;
         desc-tools = bySystem.${system}.descTools;
         rendered = bySystem.${system}.rendered;
       });
+
+      lib = {
+        mkLogosRustModule =
+          {
+            system,
+            ...
+          }@args:
+          bySystem.${system}.mkLogosRustModule (builtins.removeAttrs args [ "system" ]);
+      };
 
       devShells = forAllSystems (system: {
         default = bySystem.${system}.pkgs.mkShell {
