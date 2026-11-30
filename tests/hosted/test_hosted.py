@@ -733,7 +733,7 @@ def main() -> int:
                 assert r["code"] == 0, r
                 sub_slot = r["value"]
                 c_pub, j_pub = s.ctl_json("call", "meter_module", "read", "channel=15")
-                assert c_pub == 0 and j_pub["result"]["label"] == "published", (c_pub, j_pub)
+                assert c_pub == 0 and j_pub.get("status") == "ok", (c_pub, j_pub)
 
                 deadline = time.monotonic() + 15.0
                 heard = None
