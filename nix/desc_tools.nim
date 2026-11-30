@@ -21,7 +21,8 @@ import logos_sdk_common/base/wipe
 import logos_sdk_common/cbor/[decode, encode, value]
 import logos_sdk_common/codegen/[describe, describeh]
 import logos_sdk_common/commitment/[choice, construct, schema]
-import logos_sdk_common/iface/accept
+import logos_sdk_common/crypto/blake3
+import logos_sdk_common/iface/[accept, surface]
 
 proc bytesOf(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -96,6 +97,34 @@ proc main() =
     # `_MODULE_async_api`, which the format names apart from `exports`: the SDK's choice.
     let a = b.lookup("async_api")
     echo "async ", (if a.isSome: a.get.text else: "-")
+  elif paramCount() == 2 and paramStr(1) == "contracts":
+    let p = paramStr(2)
+    if p.endsWith(".lcnbd"):
+      let (d, _) = readDescription(bytesOf(readFile(p))).valueOr:
+        quit(p & ": " & error, 1)
+      if d.primary.isSome:
+        echo "primary ", hexOf(d.primary.get.root)
+      for iface in d.interfaces:
+        echo "implements ", hexOf(iface.root)
+    else:
+      let s = acceptContractSet(readFile(p)).valueOr:
+        quit(p & ": " & $error, 1)
+      echo "primary ", hexOf(s.primary.root)
+  elif paramCount() == 2 and paramStr(1) == "schema":
+    let (d, _) = readDescription(bytesOf(readFile(paramStr(2)))).valueOr:
+      quit(paramStr(2) & ": " & error, 1)
+    let b = d.binding.valueOr:
+      quit(paramStr(2) & ": " & error, 1)
+    let root = b.primary.get.root
+    let resp = schemaResponse(b, root).valueOr:
+      quit(paramStr(2) & ": " & error, 1)
+    echo hexOf(encodeCbor(resp))
+  elif paramCount() == 2 and paramStr(1) == "blake3":
+    var h: Blake3Hasher
+    h.init()
+    let data = readFile(paramStr(2))
+    h.update(data.toOpenArrayByte(0, data.high))
+    echo hexOf(h.finish())
   elif paramCount() == 2 and paramStr(1) == "verdicts":
     var loaded = initTable[string, Loaded]()
     var output = newStringOfCap(1 shl 20)

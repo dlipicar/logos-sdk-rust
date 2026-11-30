@@ -9,6 +9,16 @@
     # vectors, the packaged descriptions, canonical export lists, `lcn-common describe`, and the
     # reference decoder and validator for the differential runs.
     logos-sdk-common.url = "github:dlipicar/logos-sdk-common";
+    # Nim SDK (for building Nim meter_module / watch_module fixtures for cross-language hosted tests).
+    logos-sdk-nim = {
+      url = "github:dlipicar/logos-sdk-nim";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+    };
+    # Daemon & Module Host (for §6.4 hosted end-to-end and real-engine panic-policy checks).
+    logosd-nim = {
+      url = "github:dlipicar/logosd-nim";
+      inputs.nixpkgs.follows = "logos-sdk-common/nixpkgs";
+    };
     # [L-1] The same nixpkgs as logos-sdk-common.
     nixpkgs.follows = "logos-sdk-common/nixpkgs";
     # The revision N-3 and the SDK-0 spikes pinned.
@@ -24,6 +34,8 @@
       nixpkgs,
       rust-overlay,
       logos-sdk-common,
+      logos-sdk-nim,
+      logosd-nim,
     }:
     let
       inherit (nixpkgs) lib;
@@ -57,14 +69,14 @@
 
           src = lib.fileset.toSource {
             root = ./.;
-            fileset = lib.fileset.unions [
+            fileset = lib.fileset.difference (lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
               ./rustfmt.toml
               ./crates
               ./tools
               ./tests
-            ];
+            ]) ./tests/hosted;
           };
 
           common = logos-sdk-common;
@@ -191,6 +203,60 @@
             };
 
           built = lib.mapAttrs (v: _: workspace v) toolchains;
+
+          # [stepSDK-plan §6.4] `conform_probe_module` built with `panic = "abort"`, used in
+          # `checks.hosted` to prove that an aborting module ends only its own Module Host process
+          # under `hosted_dynamic` while `logosd` and peer modules survive.
+          abortProbe = cargoDerivation {
+            name = "logos-sdk-rust-abort-probe";
+            toolchain = toolchains."1.100.0";
+            script = ''
+              export RUSTFLAGS="-C panic=abort -D warnings"
+              cargo build -p conform-probe-module --release --offline --locked
+            '';
+            install = ''
+              mkdir -p $out/lib
+              cp target/release/libconform_probe_module${dylib} $out/lib/libconform_probe_module_abort${dylib}
+            '';
+          };
+
+          # Nim kit `meter_module` and `watch_module` shared libraries for cross-language routes
+          # (Rust <-> Nim) in `checks.hosted`.
+          nimFixtures = logos-sdk-nim.packages.${system}.lcn-gen.overrideAttrs (old: {
+            pname = "logos-sdk-rust-nim-fixtures";
+            buildPhase =
+              let
+                isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+                exportFlag =
+                  stem:
+                  if isDarwin then
+                    "--passL:-Wl,-exported_symbols_list,logos_sdk/testing/generated/${stem}_kit.exports --passL:-Wl,-install_name,@rpath/libnim_${stem}${dylib}"
+                  else
+                    "--passL:-Wl,--version-script=logos_sdk/testing/generated/${stem}_kit.map";
+              in
+              ''
+                runHook preBuild
+                mkdir -p build/lib
+                nim c --mm:orc -d:release -d:noSignalHandler --app:lib \
+                  --import:logos_sdk_common/base/hostsignals \
+                  --nimMainPrefix:libnim_meter_module \
+                  ${exportFlag "meter_module"} \
+                  -o:build/lib/libnim_meter_module${dylib} \
+                  logos_sdk/testing/fixtures/meter_impl.nim
+                nim c --mm:orc -d:release -d:noSignalHandler --app:lib \
+                  --import:logos_sdk_common/base/hostsignals \
+                  --nimMainPrefix:libnim_watch_module \
+                  ${exportFlag "watch_module"} \
+                  -o:build/lib/libnim_watch_module${dylib} \
+                  logos_sdk/testing/fixtures/watch_impl.nim
+                runHook postBuild
+              '';
+            installPhase = ''
+              mkdir -p $out/lib
+              install -Dm444 build/lib/libnim_meter_module${dylib} $out/lib/libnim_meter_module${dylib}
+              install -Dm444 build/lib/libnim_watch_module${dylib} $out/lib/libnim_watch_module${dylib}
+            '';
+          });
 
           # The renderer alone, which the goldens' crates need nothing of.
           gen = cargoDerivation {
@@ -567,6 +633,34 @@
             cp report.txt $out/
           '';
 
+          # [stepSDK-plan §6.4, §7.1 R4/R5] Real-engine hosted & panic-policy acceptance suite:
+          # runs real `logosd` + `logosctl` + `logos-module-host` against Rust & Nim test modules
+          # in both `direct_dynamic` and `hosted_dynamic`, testing panic->report_failure->error,
+          # backoff restart, panic=abort process isolation, and cross-language Rust<->Nim routes.
+          hosted = pkgs.runCommand "logos-sdk-rust-hosted" {
+            nativeBuildInputs = [ pkgs.python3 ];
+          } ''
+            set -euo pipefail
+            python3 ${./tests/hosted/test_hosted.py} \
+              --logosd ${logosd-nim.packages.${system}.logosd} \
+              --logosctl ${logosd-nim.packages.${system}.logosctl}/bin/logosctl \
+              --desc-tools ${descTools}/bin/desc_tools \
+              --rust-lib-dir ${built."1.100.0"}/lib \
+              --rust-abort-probe ${abortProbe}/lib/libconform_probe_module_abort${dylib} \
+              --nim-meter ${nimFixtures}/lib/libnim_meter_module${dylib} \
+              --nim-watch ${nimFixtures}/lib/libnim_watch_module${dylib} \
+              --meter-cddl ${descriptions}/meter_module.lcnbd \
+              --sensor-cddl ${descriptions}/sensor_module.lcnbd \
+              --probe-cddl ${descriptions}/conform_probe_module.lcnbd \
+              --watch-cddl ${common}/logos_sdk_common/testing/fixtures/watch_module.cddl \
+              --meter-lcnbd ${descriptions}/meter_module.lcnbd \
+              --dylib-ext ${dylib} \
+              2>&1 | tee report.txt
+            grep -q '^HOSTED_ACCEPTANCE_ALL_OK$' report.txt
+            mkdir -p $out
+            cp report.txt $out/
+          '';
+
           fmt = cargoDerivation {
             name = "logos-sdk-rust-fmt";
             toolchain = lintToolchain;
@@ -594,6 +688,8 @@
             logosModuleCheck
             logosRustLint
             mkLogosRustModule
+            abortProbe
+            nimFixtures
             ;
           checks = {
             inherit
@@ -604,6 +700,7 @@
               goldensCurrent
               validators
               rustLint
+              hosted
               ;
             "test-1.100.0" = built."1.100.0";
             "test-1.85.0" = built."1.85.0";
@@ -637,6 +734,8 @@
         descriptions = bySystem.${system}.descriptions;
         desc-tools = bySystem.${system}.descTools;
         rendered = bySystem.${system}.rendered;
+        abort-probe = bySystem.${system}.abortProbe;
+        nim-fixtures = bySystem.${system}.nimFixtures;
       });
 
       lib = {
