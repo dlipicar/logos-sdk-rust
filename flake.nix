@@ -17,7 +17,8 @@
     # Daemon & Module Host (for §6.4 hosted end-to-end and real-engine panic-policy checks).
     logosd-nim = {
       url = "github:dlipicar/logosd-nim";
-      inputs.nixpkgs.follows = "logos-sdk-common/nixpkgs";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
     # [L-1] The same nixpkgs as logos-sdk-common.
     nixpkgs.follows = "logos-sdk-common/nixpkgs";

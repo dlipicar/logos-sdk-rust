@@ -29,6 +29,20 @@ let
   dylib = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
   linkZDefs = lib.optionalString isLinux "-C link-arg=-Wl,-z,defs";
+  # Strip rustc's auto-generated `-Wl,--version-script=*/list` on Linux so transitive `#[no_mangle]`
+  # symbols from C-FFI dependency crates (e.g. zerokit `rln` `ffi_*`) cannot bypass `exportsFile`.
+  ccWrapper = pkgs.writeShellScriptBin "logos-rust-cc" ''
+    args=()
+    for a in "$@"; do
+      case "$a" in
+        -Wl,--version-script=*/list) continue ;;
+      esac
+      args+=("$a")
+    done
+    exec ${pkgs.stdenv.cc}/bin/cc "''${args[@]}"
+  '';
+  linkerFlag = lib.optionalString isLinux "-C linker=${ccWrapper}/bin/logos-rust-cc -C link-arg=-Wl,--version-script=${exportsFile}";
+  darwinExportFlag = lib.optionalString (!isLinux) "-C link-arg=-Wl,-exported_symbols_list,${exportsFile}";
   asyncFlag = lib.optionalString (asyncApiSymbol != null) "--async-api-symbol ${asyncApiSymbol}";
   sharedFlag = lib.optionalString sharedRuntime "--shared-runtime";
   floorFlag = lib.optionalString (glibcFloor != null) "--glibc-floor ${glibcFloor}";
@@ -46,7 +60,7 @@ let
       export CARGO_HOME=$TMPDIR/cargo-home
       export CARGO_BUILD_JOBS=$NIX_BUILD_CORES
       export CARGO_TARGET_DIR=target
-      export RUSTFLAGS="-D warnings ${linkZDefs}"
+      export RUSTFLAGS="-D warnings ${linkZDefs} ${linkerFlag} ${darwinExportFlag}"
       cargo build --release --offline --locked ${cargoExtraArgs}
       runHook postBuild
     '';
