@@ -5,18 +5,18 @@
   description = "logos-sdk-rust: the Rust SDK for Logos modules";
 
   inputs = {
-    # Language-neutral SDK common package (dlipicar/logos-sdk-common): logos_types.h, the oracle
+    # Language-neutral SDK common package (logos-co/logos-sdk-common): logos_types.h, the oracle
     # vectors, the packaged descriptions, canonical export lists, `lcn-common describe`, and the
     # reference decoder and validator for the differential runs.
-    logos-sdk-common.url = "github:dlipicar/logos-sdk-common";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common";
     # Nim SDK (for building Nim meter_module / watch_module fixtures for cross-language hosted tests).
     logos-sdk-nim = {
-      url = "github:dlipicar/logos-sdk-nim";
+      url = "github:logos-co/logos-sdk-nim";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     # Daemon & Module Host (for §6.4 hosted end-to-end and real-engine panic-policy checks).
     logosd-nim = {
-      url = "github:dlipicar/logosd-nim";
+      url = "github:logos-co/logosd-nim";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
