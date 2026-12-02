@@ -78,16 +78,21 @@ via `services.add_lane(LaneConfig { ... })`:
 
 ## 5. Unified 5-Step Destroy Order (Fable S6)
 
-Before `_MODULE_destroy` returns, both shared and confined modes execute:
+Before `_MODULE_destroy` returns, confined mode executes:
 1. Request teardown cancellation on every outstanding async invocation (G338).
-2. Run the author's `destroy(&self)` (on the module thread in confined mode, where posted
-   completions and publication replies still run — stop your underlying library here).
+2. Run the author's `destroy(&self)` on the module thread, where posted completions and publication
+   replies still run — stop your underlying library here.
 3. Close all lanes (queued jobs answered `NOT_READY`, running jobs joined or detached), then wait
    up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
-4. Drain queued events and join the publisher thread (confined), close the post gate and drop
-   remaining suspended tasks, join the module thread and service thread, and sweep any remaining
-   prepared calls/routes in `ReleaseSet`.
-5. Drop the module value (`Drop`) as the very last code seeing the module.
+4. Drain queued events and join the publisher thread, close the post gate and drop the remaining
+   suspended tasks.
+5. Drop the module value (`Drop`) on the module thread, as the last of your code to run. Then join the
+   module thread and the service thread, and release the SDK's remaining prepared calls.
+
+Shared mode has no module thread, lanes or deferred invocations of its own, and its
+`destroy(self)` takes the module, so steps 2 and 5 are one: the author's `destroy` and `Drop` run
+first, while handed-off releases still run, then the service thread is joined and the remaining
+prepared calls are released. Stop your own threads in `destroy`.
 
 ## 6. Panic Policy & Process Placement (Q4(a))
 

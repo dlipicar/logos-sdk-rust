@@ -41,6 +41,10 @@ pub struct Runtime {
     pub module: AtomicPtr<LogosModuleContext>,
     /// `_MODULE_destroy` returned: the binding is no longer the module's.
     pub destroyed: AtomicBool,
+    /// Submitted calls complete only when they are released, CANCELLED.
+    pub hold_calls: AtomicBool,
+    /// What destroy did, in order.
+    pub log: Mutex<Vec<&'static str>>,
     /// Calls prepared on the binding after that.
     pub late_calls: AtomicUsize,
     /// Handlers that reached a wait.
@@ -67,6 +71,8 @@ impl Runtime {
             reports: AtomicUsize::new(0),
             module: AtomicPtr::default(),
             destroyed: AtomicBool::new(false),
+            hold_calls: AtomicBool::new(false),
+            log: Mutex::default(),
             late_calls: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             gate: (Mutex::new(false), Condvar::new()),
@@ -106,32 +112,45 @@ fn wait_for(count: &AtomicUsize, n: usize, otherwise: &str) {
 }
 
 struct PreparedCall {
+    runtime: &'static Runtime,
     callbacks: LogosAsyncCallbacks,
+    held: AtomicBool,
+}
+
+impl PreparedCall {
+    /// What makes the submitted call's one completion.
+    fn completion(&self) -> impl FnOnce(ErrorCode) + Send + 'static {
+        let (complete, user_data) =
+            (self.callbacks.complete.unwrap(), self.callbacks.user_data as usize);
+        move |code| {
+            let r = LogosResult { code: code.raw(), ..LogosResult::OK };
+            let user_data = user_data as *mut c_void;
+            // SAFETY: the callbacks the module gave, called once.
+            unsafe { complete(user_data, r, std::ptr::null(), 0, LogosResponseOwner::EMPTY) };
+        }
+    }
 }
 
 unsafe extern "C" fn call_submit(call: *mut LogosAsyncCall) {
     // SAFETY: `state` is the `PreparedCall` that `rc_prepare` made, not yet released.
-    let cb = unsafe { &(*(*call).state.cast::<PreparedCall>()).callbacks };
-    let (complete, user_data) = (cb.complete.unwrap(), cb.user_data as usize);
-    std::thread::spawn(move || {
-        // SAFETY: the submitted call's one completion.
-        unsafe {
-            complete(
-                user_data as *mut c_void,
-                LogosResult::OK,
-                std::ptr::null(),
-                0,
-                LogosResponseOwner::EMPTY,
-            );
-        }
-    });
+    let call = unsafe { &*(*call).state.cast::<PreparedCall>() };
+    if call.runtime.hold_calls.load(Ordering::SeqCst) {
+        call.held.store(true, Ordering::SeqCst);
+        return;
+    }
+    let complete = call.completion();
+    std::thread::spawn(move || complete(ErrorCode::Ok));
 }
 
 unsafe extern "C" fn call_cancel(_: *mut LogosAsyncCall) {}
 
 unsafe extern "C" fn call_release(call: *mut LogosAsyncCall) {
     // SAFETY: released once, as `rc_prepare` made it.
-    drop(unsafe { Box::from_raw((*call).state.cast::<PreparedCall>()) });
+    let call = unsafe { Box::from_raw((*call).state.cast::<PreparedCall>()) };
+    call.runtime.log.lock().unwrap().push("release");
+    if call.held.load(Ordering::SeqCst) {
+        call.completion()(ErrorCode::Cancelled);
+    }
 }
 
 static CALL_VTABLE: LogosAsyncCallVtable = LogosAsyncCallVtable {
@@ -160,7 +179,11 @@ unsafe extern "C" fn rc_prepare(
         if rt.destroyed.load(Ordering::SeqCst) {
             rt.late_calls.fetch_add(1, Ordering::SeqCst);
         }
-        let state = Box::into_raw(Box::new(PreparedCall { callbacks: callbacks.read() }));
+        let state = Box::into_raw(Box::new(PreparedCall {
+            runtime: rt,
+            callbacks: callbacks.read(),
+            held: AtomicBool::new(false),
+        }));
         out_call.write(LogosAsyncCall { vtable: &CALL_VTABLE, state: state.cast() });
     }
     LogosResult::OK

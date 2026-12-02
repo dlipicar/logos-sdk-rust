@@ -938,12 +938,13 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         // SAFETY: `module` came from `SharedHooks::init` and is destroyed once.
         let boxed = unsafe { Box::from_raw(module.cast::<SharedInstance<R::Instance>>()) };
         let SharedInstance { instance, service, releases, .. } = *boxed;
-        // S6 order: service thread drained & joined, releases swept, then author destroy & Drop.
-        service.shutdown_and_join();
-        releases.sweep();
+        // [G609] (Fable S6): the author's destroy, which takes the value and so drops it, while
+        // releases are still handed off and failures reported; then what the SDK still holds.
         panic::guard_destroy(&name, || {
             R::destroy(instance);
         });
+        service.shutdown_and_join();
+        releases.sweep();
     }
 
     unsafe fn apply_configuration(
