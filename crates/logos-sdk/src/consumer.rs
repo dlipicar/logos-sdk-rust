@@ -485,6 +485,12 @@ impl SubShared {
         self.sub_id.load(Ordering::SeqCst)
     }
 
+    /// Whether this thread is executing one of this subscription's handlers.
+    fn in_own_handler(&self) -> bool {
+        let sid = self.id();
+        sid != 0 && is_in_route_handler(self.route_id) && ACTIVE_SUB_ID.with(|c| c.get() == sid)
+    }
+
     fn fire_end_once(&self, reason: ErrorCode) {
         if self.end_fired.swap(true, Ordering::SeqCst) {
             return;
@@ -529,7 +535,7 @@ impl SubShared {
                 res = route.raw_unsubscribe(sid);
             }
         }
-        let self_unsub = sid != 0 && ACTIVE_SUB_ID.with(|c| c.get() == sid);
+        let self_unsub = self.in_own_handler();
         {
             let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
             g.closed = true;
@@ -609,9 +615,15 @@ impl Subscription {
         self.inner.id()
     }
 
-    /// Unsubscribes from the event (idempotent; permitted as self-unsubscribe inside its own
-    /// handler per IF l.1934-1940).
+    /// Unsubscribes from the event (idempotent). A handler on the same route may do so for its own
+    /// subscription only; for another one it is refused with `NOT_READY` (IF l.1934-1940).
     pub fn unsubscribe(&self) -> Result<(), Failure> {
+        if is_in_route_handler(self.inner.route_id) && !self.inner.in_own_handler() {
+            return Err(Failure::new(
+                ErrorCode::NotReady,
+                "unsubscribe refused inside another handler on its route (INTERFACE l.1937)",
+            ));
+        }
         self.inner.unsubscribe_and_stop()
     }
 }
@@ -865,6 +877,9 @@ impl RouteInner {
     }
 }
 
+/// A materialized route's handle is gone by now: its [`RouteSet`] holds it until it has released it. So
+/// the references that the callbacks above take are never the last to a handle in use, whatever the
+/// module drops meanwhile, and no release runs inside one [SPEC INTERFACE §2.5].
 impl Drop for RouteInner {
     fn drop(&mut self) {
         self.release_once();
@@ -1303,6 +1318,10 @@ pub struct OpenedRoute {
     pub handle: Result<Route, Failure>,
 }
 
+fn closed_set() -> Failure {
+    Failure::new(ErrorCode::InvalidParams, "route set already closed")
+}
+
 /// Result of [`RouteSet::open_route`].
 #[derive(Debug)]
 pub struct OpenedRoutes {
@@ -1390,7 +1409,7 @@ impl RouteSet {
 
     fn check_open(&self) -> Result<(), Failure> {
         if self.closed.load(Ordering::SeqCst) {
-            return Err(Failure::new(ErrorCode::InvalidParams, "route set already closed"));
+            return Err(closed_set());
         }
         if is_in_rc_end_callback() {
             return Err(Failure::new(
@@ -1636,9 +1655,17 @@ impl RouteSet {
 
         let sub_cbs = Arc::new(Mutex::new(Vec::new()));
         let route = Route { inner, sub_cbs: Arc::clone(&sub_cbs) };
-        self.routes.lock().unwrap_or_else(|p| p.into_inner()).push(route.clone());
-        self.sub_cbs_all.lock().unwrap_or_else(|p| p.into_inner()).push(sub_cbs);
-        Ok(route)
+        {
+            let mut g = self.routes.lock().unwrap_or_else(|p| p.into_inner());
+            // `close` marks the set before it takes this lock, so it takes every route added here.
+            if !self.closed.load(Ordering::SeqCst) {
+                g.push(route.clone());
+                self.sub_cbs_all.lock().unwrap_or_else(|p| p.into_inner()).push(sub_cbs);
+                return Ok(route);
+            }
+        }
+        route.inner.release_once();
+        Err(closed_set())
     }
 
     /// Establishes and materializes routes to `contract_root` via Runtime Control
@@ -2216,6 +2243,136 @@ mod tests {
             Box::new(move |_| tx.send(ACTIVE_SUB_ID.with(Cell::get)).unwrap());
         let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
         assert_eq!(rx.recv_timeout(HUNG), Ok(sub.id()));
+    }
+
+    /// [SPEC INTERFACE §2.8] A handler may unsubscribe its own subscription, and nothing else on its
+    /// route. Two handlers that ended each other's would wait for each other.
+    #[test]
+    fn a_handler_unsubscribes_only_its_own_subscription() {
+        type Subs = Arc<Mutex<Vec<Subscription>>>;
+        let subs: Subs = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let code = |r: Result<(), Failure>| r.map_err(|f| f.code());
+        let (s, t) = (Arc::clone(&subs), tx.clone());
+        let on_end: RouteEndCallback = Box::new(move |_| {
+            t.send(s.lock().unwrap().iter().map(|s| code(s.unsubscribe())).collect()).unwrap();
+        });
+        let (handle, m) = mock_handle(|| {});
+        let route = new_route(handle, Some(on_end));
+        let s = Arc::clone(&subs);
+        let on_event: EventCallback = Box::new(move |_| {
+            let subs = s.lock().unwrap().clone();
+            // The other one first.
+            let answers: Vec<_> = subs.iter().rev().map(|s| code(s.unsubscribe())).collect();
+            tx.send(answers).unwrap();
+        });
+        let own = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        let other = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None).unwrap();
+        subs.lock().unwrap().extend([own.clone(), other.clone()]);
+
+        let refused = Err(ErrorCode::NotReady);
+        let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };
+        // SAFETY: the call's user data is `st`.
+        unsafe {
+            route_end_trampoline(ErrorCode::NotReady.raw(), (&raw const st).cast_mut().cast())
+        };
+        assert_eq!(rx.recv_timeout(HUNG), Ok(vec![refused, refused]), "the route's end handler");
+        own.inner.push_event(vec![0xA0]);
+        assert_eq!(rx.recv_timeout(HUNG), Ok(vec![refused, Ok(())]), "an event handler");
+        assert_eq!(m.operations.load(Ordering::SeqCst), 3, "subscribed twice, unsubscribed once");
+        assert_eq!(other.unsubscribe(), Ok(()));
+        assert_eq!(m.operations.load(Ordering::SeqCst), 4);
+        subs.lock().unwrap().clear();
+    }
+
+    // A Runtime Control binding that materializes one route, after it ran its state.
+    struct MockControl(LogosRouteHandle, Box<dyn Fn()>);
+
+    unsafe extern "C" fn mock_materialize(
+        rc: *const LogosRuntimeControlBinding,
+        _: *const c_char,
+        _: *const [u8; 32],
+        _: *const u8,
+        _: usize,
+        out: *mut LogosRouteHandle,
+    ) -> LogosResult {
+        // SAFETY: the binding's state is the test's `MockControl`, and `out` is the SDK's.
+        unsafe {
+            let control = &*(*rc).state.cast::<MockControl>();
+            (control.1)();
+            *out = LogosRouteHandle { vtable: control.0.vtable, state: control.0.state };
+        }
+        LogosResult::OK
+    }
+
+    static MOCK_CONTROL: crate::abi::LogosRuntimeControlVtable =
+        crate::abi::LogosRuntimeControlVtable {
+            abi_version: crate::abi::LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION,
+            struct_size: size_of::<crate::abi::LogosRuntimeControlVtable>(),
+            call: None,
+            release_response: None,
+            subscribe: None,
+            unsubscribe: None,
+            materialize_route: Some(mock_materialize),
+            connect_remote: None,
+            release: None,
+            prepare_call: None,
+            observe_subscription_end: None,
+        };
+
+    fn mock_set(rc: &LogosRuntimeControlBinding) -> RouteSet {
+        let service = Arc::new(ServiceThread::new("mock"));
+        let svc = Arc::clone(&service);
+        RouteSet {
+            rc_addr: std::ptr::from_ref(rc) as usize,
+            releases: Arc::new(ReleaseSet::new()),
+            service,
+            handoff: Arc::new(move |t| svc.post(t).is_ok()),
+            fail: Arc::new(FailState::new()),
+            routes: Mutex::default(),
+            sub_cbs_all: Mutex::default(),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// [SPEC INTERFACE §2.5] "It MUST NOT be invoked from an event or terminal callback for that
+    /// handle": a route's set holds it until the set has released it, so a callback's reference to
+    /// it is never the last one. A set that is closed meanwhile takes no route.
+    #[test]
+    fn a_set_releases_its_routes() {
+        let (handle, m) = mock_handle(|| {});
+        let held: Arc<Mutex<Option<Route>>> = Arc::default();
+        let set: Arc<std::sync::OnceLock<RouteSet>> = Arc::default();
+        let (h, s) = (Arc::clone(&held), Arc::clone(&set));
+        let closes = AtomicBool::new(false);
+        let mut control = MockControl(
+            handle,
+            Box::new(move || {
+                if closes.swap(true, Ordering::SeqCst) {
+                    s.get().unwrap().close();
+                }
+            }),
+        );
+        let rc = LogosRuntimeControlBinding {
+            vtable: &MOCK_CONTROL,
+            state: (&raw mut control).cast::<c_void>(),
+        };
+        let set = set.get_or_init(|| mock_set(&rc));
+        let on_end: RouteEndCallback = Box::new(move |_| drop(h.lock().unwrap().take()));
+        let route = set.materialize("r", [0; 32], &[0xA0], Some(on_end)).unwrap();
+        let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };
+        *held.lock().unwrap() = Some(route);
+        // SAFETY: the call's user data is `st`.
+        unsafe {
+            route_end_trampoline(ErrorCode::NotReady.raw(), (&raw const st).cast_mut().cast())
+        };
+        assert!(held.lock().unwrap().is_none(), "the module's last route is dropped");
+        assert_eq!(m.released.load(Ordering::SeqCst), 0, "released in its own callback");
+
+        let f = set.materialize("r", [0; 32], &[0xA0], None).unwrap_err();
+        assert_eq!(f.code(), ErrorCode::InvalidParams, "{f:?}");
+        assert_eq!(m.released.load(Ordering::SeqCst), 2, "both routes");
+        assert!(set.routes.lock().unwrap().is_empty());
     }
 
     /// [G611, G612] A panic in any of a consumer's handlers fails the instance.

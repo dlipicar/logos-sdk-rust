@@ -161,6 +161,9 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   thread's, and a synchronous call holds the route until it returns. Use one `Route` per thread for
   calls that should run at once, and one of its own for the module thread when a lane makes
   synchronous calls. `release()` waits for the operation in progress and refuses the others.
+- A route's event handlers and end handlers may not operate on that route (`NOT_READY`), except that an
+  event handler may unsubscribe its own subscription. To end another one, do it after the handler
+  returned (IF l.1937).
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
   drains queued events and ends the subscription with `MODULE_ERROR`.
 - `PreparedCall` and `AsyncCall<T>` handle all four INTERFACE §2.9.1 release cases automatically
