@@ -120,8 +120,14 @@ pub unsafe fn run_in(root: InFrame) -> Result<Value, String> {
 
 /// A list that a converter reads from C, with nothing else to hold its items yet. An error on the way
 /// drops it, and it wipes them then [SPEC INTERFACE §1.4.1] [G276].
-#[derive(Debug)]
 pub struct PartialArray(Vec<Value>);
+
+// No value is shown, as in `Sensitive`'s.
+impl std::fmt::Debug for PartialArray {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PartialArray(..)")
+    }
+}
 
 impl PartialArray {
     /// An empty one, for `n` items.
@@ -149,8 +155,14 @@ impl Drop for PartialArray {
 }
 
 /// A typed call's request as its members are read from C, as [`PartialArray`] is for a list.
-#[derive(Debug)]
 pub struct PartialMap(Vec<(Value, Value)>);
+
+// As above.
+impl std::fmt::Debug for PartialMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PartialMap(..)")
+    }
+}
 
 impl PartialMap {
     /// An empty one, for `n` members.
