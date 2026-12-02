@@ -36,7 +36,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 
 /// [DECISIONS G339] Default subscription delivery queue bound (1024 waiting events).
 pub const MAX_SUBSCRIPTION_DELIVERIES: usize = 1024;
@@ -581,6 +581,11 @@ impl Subscription {
 struct RouteInner {
     id: u64,
     raw: *mut LogosRouteHandle,
+    /// The operation in progress on `raw`. Every use of the handle holds it, so the handle's
+    /// operations are serialized whatever threads they come from [SPEC INTERFACE §2.8].
+    operation: Mutex<Operation>,
+    operation_done: Condvar,
+    /// The release has begun; nothing else begins.
     released: AtomicBool,
     releases: Arc<ReleaseSet>,
     handoff: HandoffFn,
@@ -591,8 +596,28 @@ struct RouteInner {
     cb_state: Mutex<Option<usize>>,
 }
 
-// SAFETY: `raw` is a heap-pinned `LogosRouteHandle` whose vtable ops are thread-safe per IF §2.8,
-// and freed only after `vtable.release` returns (which waits for all handlers/end callbacks).
+#[derive(Default)]
+struct Operation {
+    /// The thread it runs on.
+    thread: Option<ThreadId>,
+    /// `vtable.release` has returned, and `raw` is freed.
+    freed: bool,
+}
+
+/// The right to one operation on a route handle, given up when dropped.
+struct OperationGuard<'a>(&'a RouteInner);
+
+impl Drop for OperationGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.operation.lock().unwrap_or_else(|p| p.into_inner());
+        g.thread = None;
+        self.0.operation_done.notify_all();
+    }
+}
+
+// SAFETY: a route handle is not thread-safe (IF §2.8), but may be used from any thread: `raw` is
+// heap-pinned and only used under an `OperationGuard`, one at a time, until `release_once` frees
+// it after `vtable.release` returned (which waits for all handlers/end callbacks).
 unsafe impl Send for RouteInner {}
 // SAFETY: As above.
 unsafe impl Sync for RouteInner {}
@@ -673,10 +698,67 @@ unsafe extern "C" fn sub_event_trampoline(
 }
 
 impl RouteInner {
-    fn raw_unsubscribe(&self, sub_id: LogosSubscriptionId) -> Result<(), Failure> {
-        if self.released.load(Ordering::SeqCst) {
-            return Ok(());
+    fn new(
+        handle: LogosRouteHandle,
+        releases: Arc<ReleaseSet>,
+        handoff: HandoffFn,
+        on_end: Option<RouteEndCallback>,
+    ) -> Self {
+        RouteInner {
+            id: NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed),
+            raw: Box::into_raw(Box::new(handle)),
+            operation: Mutex::default(),
+            operation_done: Condvar::new(),
+            released: AtomicBool::new(false),
+            releases,
+            handoff,
+            on_end,
+            subs: Mutex::new(HashMap::new()),
+            cb_state: Mutex::new(None),
         }
+    }
+
+    /// Waits for the handle's other operations and begins one. Refused once the release has begun,
+    /// and on a thread whose own operation is still in progress (a call that re-entered the
+    /// module), which could only wait for itself.
+    fn begin_operation(&self) -> Result<OperationGuard<'_>, Failure> {
+        let mut g = self.operation.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if self.released.load(Ordering::SeqCst) {
+                return Err(Failure::new(ErrorCode::NotReady, "route handle has been released"));
+            }
+            match g.thread {
+                None => {
+                    g.thread = Some(std::thread::current().id());
+                    return Ok(OperationGuard(self));
+                }
+                Some(t) if t == std::thread::current().id() => {
+                    return Err(Failure::new(
+                        ErrorCode::NotReady,
+                        "route operation refused inside another operation on its handle \
+                         (INTERFACE l.1935)",
+                    ));
+                }
+                Some(_) => {
+                    g = self.operation_done.wait(g).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        }
+    }
+
+    /// Whether this thread is inside an operation on the handle.
+    fn in_operation(&self) -> bool {
+        let g = self.operation.lock().unwrap_or_else(|p| p.into_inner());
+        g.thread == Some(std::thread::current().id())
+    }
+
+    fn raw_unsubscribe(&self, sub_id: LogosSubscriptionId) -> Result<(), Failure> {
+        let _operation = match self.begin_operation() {
+            Ok(g) => g,
+            // The release ends every subscription.
+            Err(_) if self.released.load(Ordering::SeqCst) => return Ok(()),
+            Err(f) => return Err(f),
+        };
         // SAFETY: `self.raw` passed `check_route_handle` and stays alive until `release_once`.
         let r = unsafe {
             let vt = &*(*self.raw).vtable;
@@ -687,10 +769,31 @@ impl RouteInner {
         unsafe { read_status(r) }
     }
 
+    /// Releases the handle, waiting for the operation in progress. Another thread's release is
+    /// waited for as well: whoever called may go on to free what the handle's callbacks use.
     fn release_once(&self) {
-        if self.released.swap(true, Ordering::SeqCst) {
-            return;
+        let me = std::thread::current().id();
+        let first = !self.released.swap(true, Ordering::SeqCst);
+        {
+            let mut g = self.operation.lock().unwrap_or_else(|p| p.into_inner());
+            // Operations that wait are refused now: a subscription's worker may be one of them,
+            // and it is joined below.
+            self.operation_done.notify_all();
+            while g.thread.is_some() && !g.freed {
+                if g.thread == Some(me) {
+                    if !first {
+                        return;
+                    }
+                    panic::fatal("a route was released inside an operation on its handle");
+                }
+                g = self.operation_done.wait(g).unwrap_or_else(|p| p.into_inner());
+            }
+            if g.freed {
+                return;
+            }
+            g.thread = Some(me);
         }
+        let _operation = OperationGuard(self);
         // Unsubscribe all active subscriptions BEFORE releasing the route handle (IF §2.5).
         let subs: Vec<Arc<SubShared>> = {
             let mut g = self.subs.lock().unwrap_or_else(|p| p.into_inner());
@@ -714,6 +817,7 @@ impl RouteInner {
         }
         // SAFETY: allocated by `Box::into_raw(Box::new(LogosRouteHandle))`.
         unsafe { drop(Box::from_raw(self.raw)) };
+        self.operation.lock().unwrap_or_else(|p| p.into_inner()).freed = true;
     }
 }
 
@@ -724,6 +828,11 @@ impl Drop for RouteInner {
 }
 
 /// Materialized route to a provider module [SPEC INTERFACE §2.5, §2.8, §2.9.1].
+///
+/// It may be shared between threads. Its operations are serialized, as §2.8 asks of one handle's
+/// caller: one waits for another thread's, a synchronous call's whole duration included. Submitting
+/// or cancelling a prepared call is no operation of the route. Work that must not wait for a
+/// blocking call elsewhere (the module thread's) uses a route of its own.
 #[derive(Clone)]
 pub struct Route {
     inner: Arc<RouteInner>,
@@ -766,6 +875,7 @@ impl Route {
         }
         let c_method = CString::new(method)
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        let _operation = self.inner.begin_operation()?;
         let mut out_ptr: *mut u8 = std::ptr::null_mut();
         let mut out_len: usize = 0;
         // SAFETY: `self.inner.raw` passed `check_route_handle`.
@@ -840,6 +950,7 @@ impl Route {
         self.check_usable()?;
         let c_method = CString::new(method)
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        let _operation = self.inner.begin_operation()?;
         let call_id = self.inner.releases.alloc_id();
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
@@ -1046,6 +1157,8 @@ impl Route {
         on_end: Option<SubscriptionEndCallback>,
     ) -> Result<Subscription, Failure> {
         self.check_usable()?;
+        // Held until the subscription is recorded, so a release finds it.
+        let _operation = self.inner.begin_operation()?;
         let bound = delivery_bound.max(1);
         let placeholder_sub = Arc::new(SubShared {
             route_id: self.inner.id,
@@ -1123,9 +1236,10 @@ impl Route {
         self.subscribe_raw(E::EVENT_ID, cb, on_end)
     }
 
-    /// Releases this route handle explicitly (defers if called from inside its own handler).
+    /// Releases this route handle explicitly, after the operation in progress on another thread
+    /// (defers if called from inside its own handler, or inside its own operation).
     pub fn release(&self) {
-        if is_in_route_handler(self.inner.id) {
+        if is_in_route_handler(self.inner.id) || self.inner.in_operation() {
             let inner = Arc::clone(&self.inner);
             let _ = (self.inner.handoff)(Box::new(move || {
                 inner.release_once();
@@ -1433,18 +1547,13 @@ impl RouteSet {
         // SAFETY: validating returned route handle.
         unsafe { check_route_handle(&raw)? };
 
-        let id = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
-        let raw_ptr = Box::into_raw(Box::new(raw));
-        let inner = Arc::new(RouteInner {
-            id,
-            raw: raw_ptr,
-            released: AtomicBool::new(false),
-            releases: Arc::clone(&self.releases),
-            handoff: Arc::clone(&self.handoff),
-            on_end: on_route_end,
-            subs: Mutex::new(HashMap::new()),
-            cb_state: Mutex::new(None),
-        });
+        let inner = Arc::new(RouteInner::new(
+            raw,
+            Arc::clone(&self.releases),
+            Arc::clone(&self.handoff),
+            on_route_end,
+        ));
+        let (id, raw_ptr) = (inner.id, inner.raw);
         let cb_state_ptr =
             Box::into_raw(Box::new(RouteCbState { route_id: id, inner: Arc::downgrade(&inner) }));
         *inner.cb_state.lock().unwrap_or_else(|p| p.into_inner()) = Some(cb_state_ptr as usize);
@@ -1758,5 +1867,269 @@ mod tests {
             "both Case 1 and Case 3 calls must be released"
         );
         assert_eq!(CANCEL_COUNT.load(Ordering::SeqCst), 1);
+    }
+
+    // One route handle's Runtime side, which counts operations that overlap.
+    struct MockRoute {
+        in_use: AtomicUsize,
+        overlaps: AtomicUsize,
+        operations: AtomicUsize,
+        released: AtomicUsize,
+        /// What a call runs while it is in progress.
+        in_call: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl MockRoute {
+        fn during(&self, f: impl FnOnce()) {
+            if self.in_use.fetch_add(1, Ordering::SeqCst) > 0 {
+                self.overlaps.fetch_add(1, Ordering::SeqCst);
+            }
+            self.operations.fetch_add(1, Ordering::SeqCst);
+            f();
+            self.in_use.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    unsafe fn mock(route: *mut LogosRouteHandle) -> &'static MockRoute {
+        // SAFETY: the handle's state is the test's leaked `MockRoute`.
+        unsafe { &*(*route).state.cast::<MockRoute>() }
+    }
+
+    fn refused() -> LogosResult {
+        LogosResult { code: ErrorCode::NotReady.raw(), ..LogosResult::OK }
+    }
+
+    fn pause() {
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
+
+    unsafe extern "C" fn mock_call(
+        route: *mut LogosRouteHandle,
+        _: *const c_char,
+        _: *const u8,
+        _: usize,
+        out: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> LogosResult {
+        // SAFETY: a test's handle, and the SDK's output pointers.
+        unsafe {
+            let m = mock(route);
+            m.during(&m.in_call);
+            *out = Box::into_raw(Box::new([0xA0u8])).cast();
+            *out_len = 1;
+        }
+        LogosResult::OK
+    }
+
+    unsafe extern "C" fn mock_release_response(route: *mut LogosRouteHandle, p: *mut u8, _: usize) {
+        // SAFETY: a test's handle, and the response `mock_call` made.
+        unsafe {
+            mock(route).during(pause);
+            drop(Box::from_raw(p.cast::<[u8; 1]>()));
+        }
+    }
+
+    unsafe extern "C" fn mock_subscribe(
+        route: *mut LogosRouteHandle,
+        _: *const c_char,
+        _: Option<crate::abi::LogosEventHandler>,
+        _: *mut c_void,
+        out: *mut LogosSubscriptionId,
+    ) -> LogosResult {
+        // SAFETY: a test's handle, and the SDK's output pointer.
+        unsafe {
+            mock(route).during(pause);
+            *out = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+        }
+        LogosResult::OK
+    }
+
+    unsafe extern "C" fn mock_unsubscribe(
+        route: *mut LogosRouteHandle,
+        _: LogosSubscriptionId,
+    ) -> LogosResult {
+        // SAFETY: a test's handle.
+        unsafe { mock(route).during(pause) };
+        LogosResult::OK
+    }
+
+    unsafe extern "C" fn mock_release(route: *mut LogosRouteHandle) {
+        // SAFETY: a test's handle.
+        let m = unsafe { mock(route) };
+        m.during(pause);
+        m.released.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn mock_prepare(
+        route: *mut LogosRouteHandle,
+        _: *const c_char,
+        _: *const u8,
+        _: usize,
+        _: *const LogosAsyncOptions,
+        _: *const LogosAsyncCallbacks,
+        _: *mut LogosAsyncCall,
+    ) -> LogosResult {
+        // SAFETY: a test's handle.
+        unsafe { mock(route).during(pause) };
+        refused()
+    }
+
+    unsafe extern "C" fn mock_observe_end(
+        _: *mut LogosRouteHandle,
+        _: Option<crate::abi::LogosRouteEndHandler>,
+        _: *mut c_void,
+    ) -> LogosResult {
+        LogosResult::OK
+    }
+
+    unsafe extern "C" fn mock_observe_subscription_end(
+        _: *mut LogosRouteHandle,
+        _: Option<crate::abi::LogosSubscriptionEndHandler>,
+        _: *mut c_void,
+    ) -> LogosResult {
+        LogosResult::OK
+    }
+
+    static MOCK_ROUTE: LogosRouteVtable = LogosRouteVtable {
+        abi_version: LOGOS_ROUTE_VTABLE_ABI_VERSION,
+        struct_size: size_of::<LogosRouteVtable>(),
+        call: Some(mock_call),
+        release_response: Some(mock_release_response),
+        subscribe: Some(mock_subscribe),
+        unsubscribe: Some(mock_unsubscribe),
+        release: Some(mock_release),
+        prepare_call: Some(mock_prepare),
+        observe_end: Some(mock_observe_end),
+        observe_subscription_end: Some(mock_observe_subscription_end),
+    };
+
+    fn mock_route(in_call: impl Fn() + Send + Sync + 'static) -> (Route, &'static MockRoute) {
+        let m: &'static MockRoute = Box::leak(Box::new(MockRoute {
+            in_use: AtomicUsize::new(0),
+            overlaps: AtomicUsize::new(0),
+            operations: AtomicUsize::new(0),
+            released: AtomicUsize::new(0),
+            in_call: Box::new(in_call),
+        }));
+        let handle = LogosRouteHandle {
+            vtable: &MOCK_ROUTE,
+            state: (&raw const *m).cast_mut().cast::<c_void>(),
+        };
+        let inner = RouteInner::new(handle, Arc::new(ReleaseSet::new()), Arc::new(|_| false), None);
+        (Route { inner: Arc::new(inner), sub_cbs: Arc::default() }, m)
+    }
+
+    const HUNG: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// [SPEC INTERFACE §2.8] "A caller MUST externally serialize operations on one route handle."
+    #[test]
+    fn operations_on_one_route_are_serialized() {
+        let (route, m) = mock_route(pause);
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let route = route.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        assert_eq!(route.call_raw("ping", &[0xA0]), Ok(vec![0xA0]));
+                        let r = route.prepare_raw("ping", &[0xA0], None, false, |_| {});
+                        assert_eq!(r.unwrap_err().code(), ErrorCode::NotReady);
+                        let s = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None);
+                        s.unwrap().unsubscribe().unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        route.release();
+        // A call is two operations: the call, and its response's release.
+        assert_eq!(m.operations.load(Ordering::SeqCst), 4 * 50 * 5 + 1);
+        assert_eq!(m.overlaps.load(Ordering::SeqCst), 0);
+        assert_eq!(m.released.load(Ordering::SeqCst), 1);
+    }
+
+    /// [SPEC INTERFACE §2.8] "Operations through distinct route handles MAY execute concurrently."
+    #[test]
+    fn distinct_routes_are_concurrent() {
+        let both = Arc::new(std::sync::Barrier::new(2));
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let (both, tx) = (Arc::clone(&both), tx.clone());
+            std::thread::spawn(move || {
+                let (route, _) = mock_route(move || {
+                    both.wait();
+                });
+                tx.send(route.call_raw("ping", &[0xA0])).unwrap();
+            });
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                rx.recv_timeout(HUNG),
+                Ok(Ok(vec![0xA0])),
+                "the calls waited for each other"
+            );
+        }
+    }
+
+    /// A release waits for the call in progress, and an operation that waits for it is refused.
+    /// Every releaser returns after the handle is gone.
+    #[test]
+    fn release_does_not_race_a_call() {
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let g = Arc::clone(&gate);
+        let (route, m) = mock_route(move || {
+            entered_tx.send(()).unwrap();
+            let mut open = g.0.lock().unwrap();
+            while !*open {
+                open = g.1.wait(open).unwrap();
+            }
+        });
+        let spawn = |f: fn(&Route) -> Option<ErrorCode>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let route = route.clone();
+            std::thread::spawn(move || tx.send((f(&route), m.released.load(Ordering::SeqCst))));
+            rx
+        };
+        let call: fn(&Route) -> Option<ErrorCode> =
+            |r| r.call_raw("ping", &[0xA0]).err().map(|f| f.code());
+        let release: fn(&Route) -> Option<ErrorCode> = |r| {
+            r.release();
+            None
+        };
+        let first = spawn(call);
+        entered.recv_timeout(HUNG).unwrap();
+        let waiting = spawn(call);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let releases = [spawn(release), spawn(release)];
+        assert_eq!(waiting.recv_timeout(HUNG), Ok((Some(ErrorCode::NotReady), 0)));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(releases.iter().all(|r| r.try_recv().is_err()), "released during a call");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert_eq!(first.recv_timeout(HUNG).unwrap().0, None);
+        for r in releases {
+            assert_eq!(r.recv_timeout(HUNG), Ok((None, 1)));
+        }
+        assert_eq!(m.overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    /// A call that re-enters the module on its own thread cannot wait for itself: an operation on
+    /// the same handle is refused there, and a release is handed off.
+    #[test]
+    fn a_route_re_entered_by_its_call_refuses() {
+        let cell: Arc<Mutex<Option<Route>>> = Arc::default();
+        let c = Arc::clone(&cell);
+        let (route, m) = mock_route(move || {
+            let route = c.lock().unwrap().take().unwrap();
+            assert_eq!(route.call_raw("ping", &[]).unwrap_err().code(), ErrorCode::NotReady);
+            route.release();
+        });
+        *cell.lock().unwrap() = Some(route.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(route.call_raw("ping", &[0xA0])));
+        assert_eq!(rx.recv_timeout(HUNG), Ok(Ok(vec![0xA0])), "the call waited for itself");
+        assert_eq!(m.overlaps.load(Ordering::SeqCst), 0);
     }
 }

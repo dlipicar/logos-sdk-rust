@@ -104,6 +104,10 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
 - Create a `RouteSet` from `init.services` (`RouteSet::new` / `RouteSet::new_confined`).
 - Open routes with `set.open_route(contract_root, schema_cbor, cardinality, on_route_end)` and
   wrap each `Route` in the generated `<stem>_client::Client::new(route)`.
+- Operations on one `Route` are serialized (IF §2.8), clones of it included: one waits for another
+  thread's, and a synchronous call holds the route until it returns. Use one `Route` per thread for
+  calls that should run at once, and one of its own for the module thread when a lane makes
+  synchronous calls. `release()` waits for the operation in progress and refuses the others.
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
   drains queued events and ends the subscription with `MODULE_ERROR`.
 - `PreparedCall` and `AsyncCall<T>` handle all four INTERFACE §2.9.1 release cases automatically
