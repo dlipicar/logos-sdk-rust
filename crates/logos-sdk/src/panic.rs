@@ -14,13 +14,21 @@
 //! one during `destroy` is logged and destroy completes [G611, G612].
 //!
 //! What a report or a message carries [IMPL] (Fable P7): fixed text and the method's name, never
-//! the panic's message, which can hold anything the code formatted into it. The message goes at
-//! most to standard error, where Rust's default hook writes it anyway. The payload is never
+//! the panic's message, which can hold anything the code formatted into it. The payload is never
 //! read; it is dropped under a second catch, and leaked if its own drop panics too (P13).
+//!
+//! Nor does the message reach standard error [IMPL] (the choice G612 left; SPEC INTERFACE §1.4.1:
+//! a marked payload enters no log). Rust's default hook would write it there before the catch. The
+//! first [`catch`] installs a hook of the SDK's, one for this `cdylib`, whose standard library is
+//! its own: for a panic inside [`catch`] or on one of the SDK's threads it writes the location and a
+//! fixed text, and it leaves every other panic to the hook before it. What it does not cover:
+//!
+//! - threads the author's code started, unless each calls [`guard_thread`];
+//! - a hook the module installs later, until it calls [`wrap_panic_hook`].
 //!
 //! What cannot be caught, and ends the process: a crate built with `panic = "abort"`, a panic
 //! while another unwinds, a stack overflow, an allocation failure. A module built to abort is
-//! placed in a process of its own.
+//! placed in a process of its own. Its panics run the hook, then abort: [`catch`] does not return.
 //!
 //! Broken preconditions are not module failures [G613]: a caller that breaks the ABI gets
 //! [`fatal`], one line on standard error and an abort, as the kit's fatal paths (G338).
@@ -28,10 +36,132 @@
 use crate::abi::LogosResult;
 use crate::diag;
 use crate::failure::{ErrorCode, Failure};
+use std::backtrace::{Backtrace, BacktraceStatus};
+use std::cell::Cell;
 use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind, set_hook, take_hook};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
+
+// The hook --------------------------------------------------------------------------------------
+
+thread_local! {
+    /// How many [`catch`]es this thread is in.
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Whether the thread is guarded for its life.
+    static GUARDED_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a panic on this thread is one whose message is not printed. It is when that cannot be
+/// told, as late in a thread's end.
+fn is_guarded() -> bool {
+    DEPTH.try_with(|d| d.get() > 0).unwrap_or(true)
+        || GUARDED_THREAD.try_with(Cell::get).unwrap_or(true)
+}
+
+/// One [`catch`], counted on its thread until dropped.
+struct Depth(bool);
+
+impl Depth {
+    fn enter() -> Self {
+        Depth(DEPTH.try_with(|d| d.set(d.get() + 1)).is_ok())
+    }
+}
+
+impl Drop for Depth {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = DEPTH.try_with(|d| d.set(d.get() - 1));
+        }
+    }
+}
+
+type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static>;
+
+/// The address of the SDK's hook that was installed last, 0 once that hook is dropped. The box at
+/// that address is alive, so no other hook can have it.
+static LAST_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Held by each of the SDK's hooks: its address, and the end of it.
+struct Installed(Arc<AtomicUsize>);
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        let mine = self.0.load(Ordering::SeqCst);
+        let _ = LAST_HOOK.compare_exchange(mine, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+fn address(hook: &Hook) -> usize {
+    (&raw const **hook).cast::<()>() as usize
+}
+
+/// The SDK's hook over `previous`. It reads the panic's location, never its payload.
+fn hook_over(previous: Hook) -> Hook {
+    let own_address = Arc::new(AtomicUsize::new(0));
+    let installed = Installed(Arc::clone(&own_address));
+    let hook: Hook = Box::new(move |info| {
+        let _ = &installed;
+        if !is_guarded() {
+            return previous(info);
+        }
+        match info.location() {
+            Some(at) => log_line(&format!("panic in module code at {at} (message not printed)")),
+            None => log_line("panic in module code (message not printed)"),
+        }
+        let trace = Backtrace::capture();
+        if trace.status() == BacktraceStatus::Captured {
+            log_line(&format!("backtrace:\n{trace}"));
+        }
+    });
+    own_address.store(address(&hook), Ordering::SeqCst);
+    hook
+}
+
+/// Puts the SDK's panic hook over the current one, unless it is the current one already.
+///
+/// The SDK installs its hook by itself. This is for a module whose library or own code installs
+/// another hook afterwards, which would print the payloads of the SDK's guarded panics too. Call it
+/// right after that hook is installed: until then that hook sees every panic, and so does Rust's
+/// default hook for the moment in which this function exchanges the two, since the standard library
+/// has no way to do it at once. A call on a panicking thread does nothing.
+pub fn wrap_panic_hook() {
+    static EXCHANGE: Mutex<()> = Mutex::new(());
+    // The standard library's hook functions panic on such a thread.
+    if std::thread::panicking() {
+        return;
+    }
+    let _one = EXCHANGE.lock().unwrap_or_else(|p| p.into_inner());
+    let current = take_hook();
+    let hook = if address(&current) == LAST_HOOK.load(Ordering::SeqCst) {
+        current
+    } else {
+        hook_over(current)
+    };
+    LAST_HOOK.store(address(&hook), Ordering::SeqCst);
+    set_hook(hook);
+}
+
+/// Installs the SDK's hook once. The first guarded entry is `_MODULE_init`'s, before any code of
+/// the author's.
+fn install_hook() {
+    static INSTALL: Once = Once::new();
+    if !INSTALL.is_completed() && !std::thread::panicking() {
+        INSTALL.call_once(wrap_panic_hook);
+    }
+}
+
+/// Marks this thread guarded for its life: a panic on it prints its location and no message.
+///
+/// For the threads that a module or its library starts, which the SDK does not see: call it first
+/// on each. It fits a thread pool's start callback, as tokio's `on_thread_start(guard_thread)`.
+/// It catches nothing.
+pub fn guard_thread() {
+    install_hook();
+    let _ = GUARDED_THREAD.try_with(|g| g.set(true));
+}
+
+// The catch -------------------------------------------------------------------------------------
 
 /// A panic was caught. It carries nothing of the panic: not its payload, not its message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +170,7 @@ pub struct Panicked;
 /// Drops `value`, catching a panic in its drop; if dropping the panic's own payload panics too,
 /// that payload is leaked.
 pub fn drop_quietly<T>(value: T) {
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop(value))) {
-        drop_payload(payload);
-    }
+    let _ = catch(move || drop(value));
 }
 
 fn drop_payload(payload: Box<dyn std::any::Any + Send>) {
@@ -52,8 +180,11 @@ fn drop_payload(payload: Box<dyn std::any::Any + Send>) {
     }
 }
 
-/// Runs `body`, catching a panic. The payload is dropped here, never read.
+/// Runs `body`, catching a panic. The payload is dropped here, never read, and the panic's message
+/// is not printed: the thread is guarded until that drop is over.
 pub fn catch<R>(body: impl FnOnce() -> R) -> Result<R, Panicked> {
+    install_hook();
+    let _depth = Depth::enter();
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(r) => Ok(r),
         Err(payload) => {
@@ -207,8 +338,6 @@ mod tests {
     use super::*;
     use std::ffi::CStr;
     use std::sync::Arc;
-
-    // The default hook prints each probe's panic to standard error; these tests expect them.
 
     fn message(r: &LogosResult) -> String {
         // SAFETY: a failed result's message is a NUL-terminated string in this thread's buffer.

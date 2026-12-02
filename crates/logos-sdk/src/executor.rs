@@ -470,6 +470,7 @@ fn run_next(state: &ExecutorState) -> Result<(), FinalDrop> {
 }
 
 fn executor_thread(state: Arc<ExecutorState>) {
+    panic::guard_thread();
     CURRENT_EXECUTOR_ID.with(|c| c.set(state.id));
     LOCAL_TASKS.with(|cell| {
         *cell.borrow_mut() = Some(LocalTaskTable {
@@ -739,6 +740,7 @@ impl ConfinedPublisher {
 }
 
 fn publisher_loop(shared: Arc<PubShared>) {
+    panic::guard_thread();
     let Some(publish_fn) = shared.publish_fn else {
         return;
     };

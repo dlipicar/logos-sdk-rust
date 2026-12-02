@@ -106,9 +106,24 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   Control carrying fixed text `"panic in \`<method>\`"` — never the panic payload.
 - A panic in a callback that answers no call (a posted closure, an event, end or completion
   handler) fails the instance the same way. The report names the kind of callback.
+- **Panic messages are not printed.** A panic's message can hold anything the code formatted into
+  it, a marked payload included, so for a panic in guarded code (everything the SDK calls, and its own
+  threads) the SDK's panic hook writes the location and a fixed text to standard error, with a
+  backtrace under `RUST_BACKTRACE`. Any other panic goes to the hook that was there before. This holds
+  for every module, marked or not. Two things are yours:
+  - **Your own threads are not covered** (`std::thread::spawn`, tokio's workers) unless you mark them:
+    call `logos_sdk::panic::guard_thread()` first on each, or
+    `runtime_builder.on_thread_start(logos_sdk::panic::guard_thread)`. It catches nothing.
+  - **A hook installed after the SDK's** (by your library, or by you) sees every panic with its
+    payload. Call `logos_sdk::panic::wrap_panic_hook()` right after it is installed. Calling it again is
+    harmless. Until that call, the other hook prints guarded panics too. During the call, a panic on
+    another thread can reach Rust's default hook, since the standard library cannot exchange two hooks
+    at once.
 - Marked fields use `Sensitive<T>`, which prints no value in `Debug`/`Display` and wipes on drop.
-- **Abort profiles:** A crate built with `panic = "abort"` cannot unwind. Place it in its own
-  process (`hosted_dynamic` / `placement = "process"`), never in `direct_dynamic`.
+- **Abort profiles:** A crate built with `panic = "abort"` cannot unwind. The panic hook still runs,
+  with the same text, and then the process ends: the SDK's catch never returns, so no call is answered
+  and no failure is reported. Place such a module in its own process (`hosted_dynamic` /
+  `placement = "process"`), never in `direct_dynamic`.
 
 ## 7. Consumers (`RouteSet` & Typed Clients)
 

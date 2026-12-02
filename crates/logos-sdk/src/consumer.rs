@@ -511,6 +511,7 @@ impl SubShared {
 }
 
 fn subscription_delivery_loop(sub: Arc<SubShared>) {
+    panic::guard_thread();
     loop {
         let step = {
             let mut g = sub.queue.lock().unwrap_or_else(|p| p.into_inner());

@@ -336,6 +336,7 @@ impl LanePool {
     }
 
     fn worker_loop(self: Arc<Self>) {
+        panic::guard_thread();
         let (lock, cv) = &*self.inner;
         loop {
             let next = {

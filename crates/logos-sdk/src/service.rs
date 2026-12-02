@@ -175,6 +175,7 @@ impl ServiceThread {
 }
 
 fn service_loop(shared: Arc<(Mutex<QueueState>, Condvar)>) {
+    panic::guard_thread();
     let (lock, cv) = &*shared;
     loop {
         let next = {
