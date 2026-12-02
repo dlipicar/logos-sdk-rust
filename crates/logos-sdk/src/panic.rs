@@ -23,8 +23,9 @@
 //! its own: for a panic inside [`catch`] or on one of the SDK's threads it writes the location and a
 //! fixed text, and it leaves every other panic to the hook before it. What it does not cover:
 //!
-//! - threads the author's code started, unless each calls [`guard_thread`];
-//! - a hook the module installs later, until it calls [`wrap_panic_hook`].
+//! - threads the author's code started, unless each calls [`guard_thread`], or the module asks for
+//!   the whole library ([`HookScope::WholeLibrary`]);
+//! - a hook the module installs later, until it calls [`reinstall_panic_hook`].
 //!
 //! What cannot be caught, and ends the process: a crate built with `panic = "abort"`, a panic
 //! while another unwinds, a stack overflow, an allocation failure. A module built to abort is
@@ -52,10 +53,14 @@ thread_local! {
     static GUARDED_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether a module asked for [`HookScope::WholeLibrary`]. Never cleared.
+static WHOLE_LIBRARY: AtomicBool = AtomicBool::new(false);
+
 /// Whether a panic on this thread is one whose message is not printed. It is when that cannot be
 /// told, as late in a thread's end.
 fn is_guarded() -> bool {
-    DEPTH.try_with(|d| d.get() > 0).unwrap_or(true)
+    WHOLE_LIBRARY.load(Ordering::SeqCst)
+        || DEPTH.try_with(|d| d.get() > 0).unwrap_or(true)
         || GUARDED_THREAD.try_with(Cell::get).unwrap_or(true)
 }
 
@@ -118,20 +123,44 @@ fn hook_over(previous: Hook) -> Hook {
     hook
 }
 
-/// Puts the SDK's panic hook over the current one, unless it is the current one already.
+/// The panics whose messages the SDK's hook keeps from standard error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookScope {
+    /// Those inside [`catch`], on the SDK's threads and on threads that called [`guard_thread`]. Any
+    /// other panic goes to the hook that was the current one.
+    Guarded,
+    /// Every panic of this `cdylib`, on any thread. For a module whose library starts threads that
+    /// it cannot mark, and for one built with `panic = "abort"`. The hook that was the current one
+    /// is dropped, for nothing would call it. It holds for the rest of the process's life: a later
+    /// [`Guarded`](HookScope::Guarded) does not end it.
+    WholeLibrary,
+}
+
+/// Makes the SDK's panic hook the current one again, for the panics `scope` names.
 ///
-/// The SDK installs its hook by itself. This is for a module whose library or own code installs
-/// another hook afterwards, which would print the payloads of the SDK's guarded panics too. Call it
-/// right after that hook is installed: until then that hook sees every panic, and so does Rust's
-/// default hook for the moment in which this function exchanges the two, since the standard library
-/// has no way to do it at once. A call on a panicking thread does nothing.
-pub fn wrap_panic_hook() {
+/// The SDK installs its hook by itself, as [`HookScope::Guarded`]. This is for a module whose library
+/// or own code installs another hook afterwards, which would print the payloads of the SDK's guarded
+/// panics too. Call it right after that hook is installed: until then that hook sees every panic.
+/// Calling it again neither stacks hooks nor recurses.
+///
+/// With [`HookScope::Guarded`] Rust's default hook is the current one for the moment in which this
+/// function exchanges the two, since the standard library cannot wrap a hook at once. With
+/// [`HookScope::WholeLibrary`] there is no such moment. On a panicking thread the standard library
+/// allows no change of hook, so the call only notes a whole library's scope.
+pub fn reinstall_panic_hook(scope: HookScope) {
     static EXCHANGE: Mutex<()> = Mutex::new(());
-    // The standard library's hook functions panic on such a thread.
+    if scope == HookScope::WholeLibrary {
+        WHOLE_LIBRARY.store(true, Ordering::SeqCst);
+    }
     if std::thread::panicking() {
         return;
     }
     let _one = EXCHANGE.lock().unwrap_or_else(|p| p.into_inner());
+    if scope == HookScope::WholeLibrary {
+        let hook = hook_over(Box::new(|_| ()));
+        LAST_HOOK.store(address(&hook), Ordering::SeqCst);
+        return set_hook(hook);
+    }
     let current = take_hook();
     let hook = if address(&current) == LAST_HOOK.load(Ordering::SeqCst) {
         current
@@ -147,14 +176,14 @@ pub fn wrap_panic_hook() {
 fn install_hook() {
     static INSTALL: Once = Once::new();
     if !INSTALL.is_completed() && !std::thread::panicking() {
-        INSTALL.call_once(wrap_panic_hook);
+        INSTALL.call_once(|| reinstall_panic_hook(HookScope::Guarded));
     }
 }
 
 /// Marks this thread guarded for its life: a panic on it prints its location and no message.
 ///
 /// For the threads that a module or its library starts, which the SDK does not see: call it first
-/// on each. It fits a thread pool's start callback, as tokio's `on_thread_start(guard_thread)`.
+/// on each. Where a library's threads are out of reach, use [`HookScope::WholeLibrary`]. It fits a thread pool's start callback, as tokio's `on_thread_start(guard_thread)`.
 /// It catches nothing.
 pub fn guard_thread() {
     install_hook();

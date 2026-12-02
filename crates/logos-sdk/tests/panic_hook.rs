@@ -2,7 +2,9 @@
 //! process, whose standard error is read.
 
 use logos_sdk::executor::ConfinedExecutor;
-use logos_sdk::panic::{FailState, catch, drop_quietly, guard_thread, wrap_panic_hook};
+use logos_sdk::panic::{
+    FailState, HookScope, catch, drop_quietly, guard_thread, reinstall_panic_hook,
+};
 use std::cell::RefCell;
 use std::panic::{panic_any, resume_unwind, set_hook, take_hook};
 use std::process::Command;
@@ -55,14 +57,40 @@ fn probe(name: &str) {
         "foreign, wrapped" => {
             catch(|| ()).unwrap();
             foreign_hook();
-            wrap_panic_hook();
+            reinstall_panic_hook(HookScope::Guarded);
             assert!(catch(panics).is_err());
+        }
+        // A library with a hook and threads of its own, neither of which the module can change.
+        "whole library, its thread" => {
+            catch(|| ()).unwrap();
+            foreign_hook();
+            for _ in 0..3 {
+                reinstall_panic_hook(HookScope::WholeLibrary);
+            }
+            assert!(std::thread::spawn(panics).join().is_err());
+        }
+        "whole library, guarded" => {
+            catch(|| ()).unwrap();
+            foreign_hook();
+            reinstall_panic_hook(HookScope::WholeLibrary);
+            assert!(catch(panics).is_err());
+        }
+        "whole library, before any guard" => {
+            foreign_hook();
+            reinstall_panic_hook(HookScope::WholeLibrary);
+            unguarded();
+        }
+        "whole library, then another hook" => {
+            reinstall_panic_hook(HookScope::WholeLibrary);
+            foreign_hook();
+            reinstall_panic_hook(HookScope::Guarded);
+            unguarded();
         }
         "wrapped in a panic's drop" => {
             struct Wraps;
             impl Drop for Wraps {
                 fn drop(&mut self) {
-                    wrap_panic_hook();
+                    reinstall_panic_hook(HookScope::Guarded);
                 }
             }
             assert!(
@@ -92,7 +120,7 @@ fn probe(name: &str) {
             catch(|| ()).unwrap();
             foreign_hook();
             for _ in 0..3 {
-                wrap_panic_hook();
+                reinstall_panic_hook(HookScope::Guarded);
             }
             unguarded();
         }
@@ -131,6 +159,10 @@ fn a_guarded_panic_prints_no_message() {
         "marked thread",
         "foreign, wrapped",
         "wrapped in a panic's drop",
+        "whole library, its thread",
+        "whole library, guarded",
+        "whole library, before any guard",
+        "whole library, then another hook",
     ] {
         let stderr = stderr_of(name);
         assert!(!stderr.contains(TOKEN), "{name}: {stderr}");
@@ -144,12 +176,40 @@ fn an_unguarded_panic_is_the_previous_hooks() {
         ("before any guard", 1),
         ("after a guard", 1),
         ("unmarked thread", 1),
-        // The window that `wrap_panic_hook` closes.
+        // What `reinstall_panic_hook` ends.
         ("foreign", 1),
         // The foreign hook's line and the default hook's: wrapping again changes nothing.
         ("foreign, wrapped, outside", 2),
     ] {
         let stderr = stderr_of(name);
         assert_eq!(stderr.matches(TOKEN).count(), lines, "{name}: {stderr}");
+    }
+}
+
+/// As `rln_module` and its like are built. Cargo builds no test that way, so the probe is a program
+/// of its own.
+#[cfg(unix)]
+#[test]
+fn a_panic_that_aborts_prints_no_message() {
+    use std::os::unix::process::ExitStatusExt;
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let built = Command::new(std::env::var_os("CARGO").unwrap())
+        .args(["build", "--offline", "--locked", "--example", "panic_abort"])
+        .args(["--config", "profile.dev.panic='abort'", "--target-dir"])
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for run in ["guarded", "thread"] {
+        let out = Command::new(target.join("debug/examples/panic_abort"))
+            .args([run, TOKEN])
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.signal(), Some(6), "{run}: {stderr}");
+        assert!(!stderr.contains(TOKEN), "{run}: {stderr}");
+        let fixed = "logos-sdk: panic in module code at crates/logos-sdk/examples/panic_abort.rs:";
+        assert_eq!(stderr.matches(fixed).count(), 1, "{run}: {stderr}");
     }
 }

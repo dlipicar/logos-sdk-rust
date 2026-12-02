@@ -116,15 +116,39 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
     call `logos_sdk::panic::guard_thread()` first on each, or
     `runtime_builder.on_thread_start(logos_sdk::panic::guard_thread)`. It catches nothing.
   - **A hook installed after the SDK's** (by your library, or by you) sees every panic with its
-    payload. Call `logos_sdk::panic::wrap_panic_hook()` right after it is installed. Calling it again is
-    harmless. Until that call, the other hook prints guarded panics too. During the call, a panic on
-    another thread can reach Rust's default hook, since the standard library cannot exchange two hooks
-    at once.
+    payload. Call `logos_sdk::panic::reinstall_panic_hook(scope)` right after it is installed. Calling
+    it again is harmless. Until that call, the other hook prints guarded panics too.
+    - `HookScope::Guarded` keeps the other hook for unguarded panics. During the call, a panic on
+      another thread can reach Rust's default hook, since the standard library cannot wrap a hook at
+      once.
+    - `HookScope::WholeLibrary` is for a library that starts threads you cannot mark, and for an abort
+      profile: from then on no panic raised in your `cdylib` prints a message, guarded or not. The
+      other hook is dropped. The scope holds for the process's life, but a hook installed later still
+      needs another call.
+
+  A library that installs its hook on a thread of its own must have done so before the call. A module
+  that starts its library from `init` and waits for the answer calls it after the wait:
+
+  ```rust
+  std::thread::spawn(move || {
+      library.start(config); // installs its own panic hook
+      let _ = tx.send(());
+  });
+  let started = rx.recv_timeout(START_TIMEOUT);
+  reinstall_panic_hook(HookScope::WholeLibrary); // after the wait, and before its `?`
+  started.map_err(|_| Failure::module("the library did not start"))?;
+  ```
 - Marked fields use `Sensitive<T>`, which prints no value in `Debug`/`Display` and wipes on drop.
-- **Abort profiles:** A crate built with `panic = "abort"` cannot unwind. The panic hook still runs,
-  with the same text, and then the process ends: the SDK's catch never returns, so no call is answered
-  and no failure is reported. Place such a module in its own process (`hosted_dynamic` /
-  `placement = "process"`), never in `direct_dynamic`.
+- **Abort profiles:** A module built with `panic = "unwind"` reports an unrecoverable failure itself
+  (RUNTIME l.3654). One built with `panic = "abort"` ends its process at the first panic, and the
+  Runtime detects that the realization failed (RUNTIME l.3657). Both conform. What an abort costs:
+  - no call is answered `MODULE_ERROR`, and no `report_failure` is made;
+  - neither your `destroy` nor any of the SDK's teardown runs;
+  - the wipes owed on a failure path (INTERFACE l.361-362) do not run, so a host that holds secrets
+    should have core dumps off.
+
+  Only the panic hook runs, so call `reinstall_panic_hook(HookScope::WholeLibrary)` as above. Place such
+  a module in its own process (`hosted_dynamic` / `placement = "process"`), never in `direct_dynamic`.
 
 ## 7. Consumers (`RouteSet` & Typed Clients)
 
