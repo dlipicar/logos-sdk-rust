@@ -534,6 +534,13 @@ impl<H: Hooks + 'static> Instance<H> {
         self.submit_with(method, &[0xA0])
     }
 
+    /// `_MODULE_async_api.request_cancel`.
+    pub fn request_cancel(&self, d: &'static Deferred) {
+        let api = H::async_api(self.binding).unwrap();
+        // SAFETY: the instance is live and the invocation is leaked.
+        unsafe { (api.request_cancel.unwrap())(self.ctx, (&raw const *d).cast_mut().cast()) };
+    }
+
     /// `_MODULE_async_api.submit` with these parameters, which the module may read until it
     /// releases the invocation.
     pub fn submit_with(

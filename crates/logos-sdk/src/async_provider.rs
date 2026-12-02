@@ -279,7 +279,7 @@ impl Invocation {
     }
 
     /// Registers a one-shot hook to run immediately if `request_cancel` arrives (used by lanes to
-    /// remove queued jobs and answer `CANCELLED`).
+    /// remove queued jobs and answer `CANCELLED`). A panic in it fails the instance.
     pub fn set_cancel_hook(&self, hook: CancelHook) {
         let already = {
             let mut g = match self.inner.cancel_state.lock() {
@@ -320,8 +320,12 @@ impl Invocation {
         for w in wakers {
             w.wake();
         }
-        if let Some(h) = hook {
-            let _ = panic::catch(h);
+        // A callback that answers no call, like the others [G611, G612]. A failed instance has drained
+        // the job that a lane's hook is there to remove.
+        match (hook, &self.inner.fail) {
+            (Some(h), Some(fail)) => fail.guard_callback("cancel hook", h),
+            (Some(h), None) => drop(panic::catch(h)),
+            (None, _) => {}
         }
     }
 
@@ -1207,7 +1211,8 @@ impl<R: ConfinedRuntime> ConfinedHooks<R> {
         let inst = unsafe { &*(module.cast::<ConfinedInstance<R>>()) };
         // SAFETY: `invocation` passed `check_provider_invocation` and outlives execution_release.
         let inv =
-            unsafe { Invocation::for_async(invocation, Arc::clone(&inst.shared.outstanding)) };
+            unsafe { Invocation::for_async(invocation, Arc::clone(&inst.shared.outstanding)) }
+                .of_instance(&inst.shared.fail_state);
         inst.shared.outstanding.register(invocation, inv.clone());
 
         // Check pre-cancelled BEFORE dispatching (lcn-conform `row_async_provider`).

@@ -91,6 +91,11 @@ Before `_MODULE_destroy` returns, confined mode executes:
 5. Drop the module value (`Drop`) on the module thread, as the last of your code to run. Then join the
    module thread and the service thread, and release the SDK's remaining prepared calls.
 
+**Limit:** G609 puts the releases and the SDK's threads before the module's drop. Here they come after it,
+because what your `Drop` gives back is handed to the service thread. So a completion handler of a prepared
+call that you still hold may run during your `Drop` and after it. It owns what it captures; let it touch
+nothing that `Drop` takes down, or drop the call in `destroy`.
+
 Shared mode has no module thread, lanes or deferred invocations of its own, and its
 `destroy(self)` takes the module, so steps 2 and 5 are one: the author's `destroy` and `Drop` run
 first, while handed-off releases still run, then the service thread is joined and the remaining
@@ -108,7 +113,8 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   call wakes with `MODULE_ERROR`), and the SDK submits one prepared `report_failure` call to Runtime
   Control carrying fixed text `"panic in \`<method>\`"` — never the panic payload.
 - A panic in a callback that answers no call (a posted closure, an event, end or completion
-  handler) fails the instance the same way. The report names the kind of callback.
+  handler, an invocation's cancel hook) fails the instance the same way. The report names the kind of
+  callback.
 - **Panic messages are not printed.** A panic's message can hold anything the code formatted into
   it, a marked payload included, so for a panic in guarded code (everything the SDK calls, and its own
   threads) the SDK's panic hook writes the location and a fixed text to standard error, with a
@@ -159,8 +165,10 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   wrap each `Route` in the generated `<stem>_client::Client::new(route)`.
 - Operations on one `Route` are serialized (IF §2.8), clones of it included: one waits for another
   thread's, and a synchronous call holds the route until it returns. Use one `Route` per thread for
-  calls that should run at once, and one of its own for the module thread when a lane makes
-  synchronous calls. `release()` waits for the operation in progress and refuses the others.
+  calls that should run at once. `release()` waits for the operation in progress and refuses the others.
+- **Limit:** a route that a lane's synchronous call uses is held for the call's whole duration, so the
+  module thread stops at its next operation on it, an async call's preparation or an unsubscription
+  included, and everything else on that thread with it. Give the lane a route of its own.
 - A route's event handlers and end handlers may not operate on that route (`NOT_READY`), except that an
   event handler may unsubscribe its own subscription. To end another one, do it after the handler
   returned (IF l.1937).

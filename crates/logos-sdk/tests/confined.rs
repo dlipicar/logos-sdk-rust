@@ -123,6 +123,11 @@ impl Probe {
                 })
                 .await
             }
+            "cancel_panic" => {
+                inv.set_cancel_hook(Box::new(|| panic!("a probe's panic")));
+                Forever(rt).await;
+                unreachable!()
+            }
             "lane_context" => {
                 self.lane_job("lane_context", move || {
                     inv.is_cancelled();
@@ -426,6 +431,14 @@ fn a_callback_panic_fails_the_instance() {
         let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
         assert_eq!(inst.dispatch("echo"), failed, "{method}");
     }
+
+    let inst = ProbeInstance::new(&BINDING);
+    let (cancelled, d) = inst.submit(c"cancel_panic");
+    inst.runtime.wait_for_waiting(1);
+    inst.request_cancel(d);
+    let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
+    assert_eq!(within(&cancelled, "the cancelled call"), failed);
+    inst.runtime.wait_for_report();
 }
 
 /// [SPEC INTERFACE §2.8] "Direct publication is a re-entrancy boundary": an entry that comes on the
