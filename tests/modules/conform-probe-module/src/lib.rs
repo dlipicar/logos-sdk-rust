@@ -260,14 +260,14 @@ mod imp {
                 queue_bound: 8,
                 on_full: FullQueuePolicy::Wait,
                 on_destroy: DestroyPolicy::Join,
-            });
+            })?;
             let refuse_lane = init.services.add_lane(LaneConfig {
                 name: "refuse".into(),
                 workers: 1,
                 queue_bound: 1,
                 on_full: FullQueuePolicy::Refuse,
                 on_destroy: DestroyPolicy::Join,
-            });
+            })?;
             Ok(ConformProbe {
                 services: init.services,
                 gates: GateHub::new(),

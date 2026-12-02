@@ -66,7 +66,9 @@ Commit generated files and check freshness in CI with `logos-sdk-gen render --ch
 ## 4. Blocking Lanes
 
 Long-running or CPU-bound work (proofs, Argon2id, blocking C FFI) runs on named **lanes** created
-via `services.add_lane(LaneConfig { ... })`:
+via `services.add_lane(LaneConfig { ... })?`. It starts all of the lane's workers, and fails with
+`MODULE_ERROR` when one does not start, so that `init` fails rather than a later call. Configure it as
+follows:
 - Configure `workers`, `queue_bound`, `on_full` (`FullQueuePolicy::Wait` or `Refuse`), and
   `on_destroy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception for
   libraries that cannot stop and run in their own process).

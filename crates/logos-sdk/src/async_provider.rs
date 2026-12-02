@@ -829,8 +829,9 @@ impl ConfinedServices {
         self.inner.executor.poster()
     }
 
-    /// Registers a named blocking lane owned by this module instance.
-    pub fn add_lane(&self, config: LaneConfig) -> Arc<LanePool> {
+    /// Registers a named blocking lane owned by this module instance and starts its workers. Fails with
+    /// MODULE_ERROR when one does not start, and with NOT_READY once the instance is being destroyed.
+    pub fn add_lane(&self, config: LaneConfig) -> Result<Arc<LanePool>, Failure> {
         self.inner.lanes.add_lane(config)
     }
 

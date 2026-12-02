@@ -14,6 +14,7 @@
 
 use crate::failure::{ErrorCode, Failure};
 use crate::panic::{self, FailState};
+use crate::threads;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -113,7 +114,6 @@ struct QueuedJob {
 struct PoolInner {
     queue: VecDeque<QueuedJob>,
     closed: bool,
-    started_workers: usize,
     handles: Vec<JoinHandle<()>>,
 }
 
@@ -138,19 +138,20 @@ impl std::fmt::Debug for LanePool {
 }
 
 impl LanePool {
-    /// Creates a new lane pool. Worker threads are spawned lazily on first submission.
+    /// Creates a lane pool and starts all its workers [IMPL]: a lane with none would take jobs that
+    /// never run. When one does not start, those that did are joined, and there is no pool.
     pub fn new(
         mut config: LaneConfig,
         fail_state: Arc<FailState>,
         on_first_panic: Option<FirstPanicHook>,
-    ) -> Arc<Self> {
+    ) -> Result<Arc<Self>, Failure> {
         if config.workers == 0 {
             config.workers = 1;
         }
         if config.queue_bound == 0 {
             config.queue_bound = 1;
         }
-        Arc::new(LanePool {
+        let pool = Arc::new(LanePool {
             config,
             fail_state,
             on_first_panic,
@@ -160,12 +161,27 @@ impl LanePool {
                 Mutex::new(PoolInner {
                     queue: VecDeque::new(),
                     closed: false,
-                    started_workers: 0,
                     handles: Vec::new(),
                 }),
                 Condvar::new(),
             )),
-        })
+        });
+        let mut started = Vec::with_capacity(pool.config.workers);
+        for i in 0..pool.config.workers {
+            let worker = Arc::clone(&pool);
+            let name = format!("lcn-lane-{}-{i}", pool.config.name);
+            match threads::start(name, move || worker.worker_loop()) {
+                Ok(h) => started.push(h),
+                Err(f) => {
+                    pool.close_and_join();
+                    // Idle, so they end whatever the destroy policy is.
+                    started.into_iter().for_each(|h| drop(h.join()));
+                    return Err(f);
+                }
+            }
+        }
+        pool.inner.0.lock().unwrap_or_else(|p| p.into_inner()).handles = started;
+        Ok(pool)
     }
 
     /// Lane name.
@@ -181,27 +197,6 @@ impl LanePool {
     /// Allocates a unique job identifier before submission (so cancellation hooks can bind it).
     pub fn alloc_job_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    fn ensure_workers(self: &Arc<Self>, guard: &mut PoolInner) {
-        while guard.started_workers < self.config.workers {
-            let idx = guard.started_workers;
-            let pool = Arc::clone(self);
-            let tname = format!("lcn-lane-{}-{idx}", self.config.name);
-            match std::thread::Builder::new().name(tname).spawn(move || pool.worker_loop()) {
-                Ok(h) => {
-                    guard.handles.push(h);
-                    guard.started_workers += 1;
-                }
-                Err(e) => {
-                    panic::log_line(&format!(
-                        "lane {}: failed to spawn worker {idx}: {e}",
-                        self.config.name
-                    ));
-                    break;
-                }
-            }
-        }
     }
 
     /// Submits a job to this lane with pre-allocated `job_id`.
@@ -234,7 +229,6 @@ impl LanePool {
                 return Err(LaneSubmitError::Cancelled);
             }
             if guard.queue.len() < self.config.queue_bound {
-                self.ensure_workers(&mut guard);
                 guard.queue.push_back(QueuedJob { id: job_id, method, run, abort_with });
                 cv.notify_one();
                 return Ok(());
@@ -391,7 +385,13 @@ impl LanePool {
 pub struct LaneRegistry {
     fail_state: Arc<FailState>,
     on_first_panic: Option<FirstPanicHook>,
-    lanes: Mutex<Vec<Arc<LanePool>>>,
+    lanes: Mutex<Lanes>,
+}
+
+#[derive(Default)]
+struct Lanes {
+    closed: bool,
+    pools: Vec<Arc<LanePool>>,
 }
 
 impl std::fmt::Debug for LaneRegistry {
@@ -403,53 +403,42 @@ impl std::fmt::Debug for LaneRegistry {
 impl LaneRegistry {
     /// Creates an empty lane registry bound to `fail_state`.
     pub fn new(fail_state: Arc<FailState>, on_first_panic: Option<FirstPanicHook>) -> Self {
-        LaneRegistry { fail_state, on_first_panic, lanes: Mutex::new(Vec::new()) }
+        LaneRegistry { fail_state, on_first_panic, lanes: Mutex::default() }
     }
 
-    /// Registers a new named lane and returns its pool handle.
-    pub fn add_lane(&self, config: LaneConfig) -> Arc<LanePool> {
-        let pool = LanePool::new(config, Arc::clone(&self.fail_state), self.on_first_panic.clone());
-        let mut g = match self.lanes.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.push(Arc::clone(&pool));
-        pool
+    /// Registers a new named lane, starts its workers and returns its pool handle. Refused with
+    /// `NOT_READY` once the lanes are closed, for nothing would join its workers.
+    pub fn add_lane(&self, config: LaneConfig) -> Result<Arc<LanePool>, Failure> {
+        let mut g = self.lanes.lock().unwrap_or_else(|p| p.into_inner());
+        if g.closed {
+            return Err(LaneSubmitError::Closed.into_failure());
+        }
+        let pool =
+            LanePool::new(config, Arc::clone(&self.fail_state), self.on_first_panic.clone())?;
+        g.pools.push(Arc::clone(&pool));
+        Ok(pool)
+    }
+
+    fn all(&self) -> Vec<Arc<LanePool>> {
+        self.lanes.lock().unwrap_or_else(|p| p.into_inner()).pools.clone()
     }
 
     /// Total running lane jobs across all registered lanes.
     pub fn running_jobs(&self) -> u64 {
-        let g = match self.lanes.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.iter().map(|l| l.running_jobs()).sum()
+        self.all().iter().map(|l| l.running_jobs()).sum()
     }
 
     /// Drains all queued jobs across all lanes as `MODULE_ERROR` (Fable P12).
     pub fn drain_all_on_failure(&self) {
-        let snapshot: Vec<Arc<LanePool>> = {
-            let g = match self.lanes.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.clone()
-        };
-        for lane in snapshot {
+        for lane in self.all() {
             lane.drain_on_failure();
         }
     }
 
     /// Closes and joins (or detaches) all lanes (destroy step 3).
     pub fn close_and_join_all(&self) {
-        let snapshot: Vec<Arc<LanePool>> = {
-            let g = match self.lanes.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.clone()
-        };
-        for lane in snapshot {
+        self.lanes.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
+        for lane in self.all() {
             lane.close_and_join();
         }
     }
@@ -473,7 +462,8 @@ mod tests {
             },
             fs,
             None,
-        );
+        )
+        .unwrap();
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
         let e1 = Arc::clone(&entered);
@@ -523,11 +513,30 @@ mod tests {
         pool.close_and_join();
     }
 
+    /// A lane has all its workers or is none, and none is added that nothing would join.
+    #[test]
+    fn a_lane_without_all_its_workers_is_refused() {
+        let fs = Arc::new(FailState::new());
+        let lanes = LaneRegistry::new(Arc::clone(&fs), None);
+        for (on_destroy, fails_at) in [(DestroyPolicy::Join, 1), (DestroyPolicy::Detach, 3)] {
+            crate::threads::fail_start(fails_at);
+            let config = LaneConfig { workers: 3, on_destroy, ..LaneConfig::default() };
+            assert_eq!(lanes.add_lane(config).unwrap_err().code(), ErrorCode::Module);
+            // Every worker that did start held the state, and has ended.
+            assert_eq!(Arc::strong_count(&fs), 2);
+        }
+        let lane = lanes.add_lane(LaneConfig::default()).unwrap();
+        assert_eq!(lane.inner.0.lock().unwrap().handles.len(), 2, "started at creation");
+        lanes.close_and_join_all();
+        let f = lanes.add_lane(LaneConfig::default()).unwrap_err();
+        assert_eq!(f.code(), ErrorCode::NotReady);
+    }
+
     /// [G611] A job that panics never answers, so its `abort_with` does.
     #[test]
     fn panicking_job_is_answered() {
         let fs = Arc::new(FailState::new());
-        let pool = LanePool::new(LaneConfig::default(), Arc::clone(&fs), None);
+        let pool = LanePool::new(LaneConfig::default(), Arc::clone(&fs), None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let id = pool.alloc_job_id();
         pool.submit(
@@ -560,7 +569,8 @@ mod tests {
             },
             Arc::clone(&fs),
             None,
-        );
+        )
+        .unwrap();
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
         let e1 = Arc::clone(&entered);

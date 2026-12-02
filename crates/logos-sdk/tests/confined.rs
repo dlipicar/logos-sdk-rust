@@ -233,12 +233,12 @@ impl ConfinedRuntime for Probe {
             queue_bound: 8,
             on_full: FullQueuePolicy::Wait,
             on_destroy: DestroyPolicy::Join,
-        });
+        })?;
         let detached = init.services.add_lane(LaneConfig {
             name: "detached".into(),
             on_destroy: DestroyPolicy::Detach,
             ..LaneConfig::default()
-        });
+        })?;
         Ok(Probe {
             runtime,
             services: init.services,
