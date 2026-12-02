@@ -43,6 +43,12 @@ pub struct Runtime {
     pub destroyed: AtomicBool,
     /// Submitted calls complete only when they are released, CANCELLED.
     pub hold_calls: AtomicBool,
+    /// Submitted calls complete only once the gate is open.
+    pub gate_calls: AtomicBool,
+    /// What they complete with.
+    pub response: Mutex<&'static [u8]>,
+    /// Completions that returned.
+    pub completed: AtomicUsize,
     /// What destroy did, in order.
     pub log: Mutex<Vec<&'static str>>,
     /// Calls prepared on the binding after that.
@@ -72,6 +78,9 @@ impl Runtime {
             module: AtomicPtr::default(),
             destroyed: AtomicBool::new(false),
             hold_calls: AtomicBool::new(false),
+            gate_calls: AtomicBool::new(false),
+            response: Mutex::new(&[]),
+            completed: AtomicUsize::new(0),
             log: Mutex::default(),
             late_calls: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
@@ -84,6 +93,10 @@ impl Runtime {
 
     pub fn wait_for_waiting(&self, n: usize) {
         wait_for(&self.waiting, n, "the handler did not start");
+    }
+
+    pub fn wait_for_completion(&self) {
+        wait_for(&self.completed, 1, "no call completed");
     }
 
     pub fn wait_for_report(&self) {
@@ -122,11 +135,24 @@ impl PreparedCall {
     fn completion(&self) -> impl FnOnce(ErrorCode) + Send + 'static {
         let (complete, user_data) =
             (self.callbacks.complete.unwrap(), self.callbacks.user_data as usize);
-        move |code| {
+        let rt = self.runtime;
+        move |code: ErrorCode| {
+            if code == ErrorCode::Ok && rt.gate_calls.load(Ordering::SeqCst) {
+                rt.wait_gate();
+            }
             let r = LogosResult { code: code.raw(), ..LogosResult::OK };
-            let user_data = user_data as *mut c_void;
+            let (user_data, response) = (user_data as *mut c_void, *rt.response.lock().unwrap());
             // SAFETY: the callbacks the module gave, called once.
-            unsafe { complete(user_data, r, std::ptr::null(), 0, LogosResponseOwner::EMPTY) };
+            unsafe {
+                complete(
+                    user_data,
+                    r,
+                    response.as_ptr(),
+                    response.len(),
+                    LogosResponseOwner::EMPTY,
+                );
+            }
+            rt.completed.fetch_add(1, Ordering::SeqCst);
         }
     }
 }

@@ -14,7 +14,7 @@ use crate::cbor::{self, DecodeOptions};
 use crate::common::logos::SchemaCommitment;
 use crate::executor::{Poster, is_on_any_module_thread};
 use crate::failure::{ErrorCode, Failure};
-use crate::panic::{self, FailState};
+use crate::panic::{self, FAILED_MESSAGE, FailState};
 use crate::provider::{Event, Services, check_runtime_control, read_status};
 use crate::report::{HandoffFn, ReleaseSet};
 use crate::runtime_control::logos::runtime::RouteId;
@@ -252,11 +252,18 @@ impl Drop for PreparedCall {
     }
 }
 
+/// Who gets a prepared call's outcome.
+enum OnDone {
+    /// An author's handler, which a failed instance does not run.
+    Handler(Box<dyn FnOnce(RawCallResult) + Send + 'static>),
+    /// The [`AsyncCall`] of a task, which wakes whatever became of the instance.
+    Task(Arc<AsyncWaiter>),
+}
+
 struct CompletionBox {
     call_id: u64,
     fail: Arc<FailState>,
-    marked: bool,
-    on_done: Option<Box<dyn FnOnce(RawCallResult) + Send + 'static>>,
+    on_done: OnDone,
 }
 
 unsafe extern "C" fn consumer_complete_trampoline(
@@ -274,7 +281,7 @@ unsafe extern "C" fn consumer_complete_trampoline(
         }
         // SAFETY: `user_data` came from `Box::into_raw(Box::new(CompletionBox))`; `complete` runs
         // at most once per prepared call.
-        let mut cb = unsafe { Box::from_raw(user_data.cast::<CompletionBox>()) };
+        let cb = unsafe { Box::from_raw(user_data.cast::<CompletionBox>()) };
         let outcome = if result.code == ErrorCode::Ok.raw() {
             if response_cbor_len == 0 {
                 Ok(Vec::new())
@@ -297,11 +304,17 @@ unsafe extern "C" fn consumer_complete_trampoline(
         unsafe { owner.clear() };
 
         let _guard = CompletionGuard::enter(cb.call_id);
-        if let Some(f) = cb.on_done.take() {
-            cb.fail.guard_callback("completion handler", move || f(outcome));
-        } else if cb.marked {
-            if let Ok(mut b) = outcome {
-                b.wipe();
+        // Wiped if nobody takes it, marked or not.
+        let outcome = outcome.map(Sensitive::new);
+        match cb.on_done {
+            OnDone::Handler(f) => cb
+                .fail
+                .guard_callback("completion handler", || f(outcome.map(Sensitive::into_inner))),
+            OnDone::Task(waiter) if cb.fail.is_failed() => {
+                waiter.complete(Err(Failure::module(FAILED_MESSAGE)), &cb.fail);
+            }
+            OnDone::Task(waiter) => {
+                waiter.complete(outcome.map(Sensitive::into_inner), &cb.fail);
             }
         }
     });
@@ -316,6 +329,27 @@ struct AsyncWaiter {
 struct AsyncWaiterState {
     result: Option<RawCallResult>,
     waker: Option<Waker>,
+}
+
+impl AsyncWaiter {
+    fn new(marked: bool) -> Arc<Self> {
+        Arc::new(AsyncWaiter {
+            marked,
+            state: Mutex::new(AsyncWaiterState { result: None, waker: None }),
+        })
+    }
+
+    fn complete(&self, outcome: RawCallResult, fail: &FailState) {
+        let waker = {
+            let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            g.result = Some(outcome);
+            g.waker.take()
+        };
+        // The waker is the author's executor's.
+        if panic::catch(|| waker.map(Waker::wake)).is_err() {
+            let _ = fail.fail(panic::panic_message("waker"));
+        }
+    }
 }
 
 impl Drop for AsyncWaiter {
@@ -945,7 +979,8 @@ impl Route {
         out
     }
 
-    /// Prepares an asynchronous raw CBOR call on this route (callback form).
+    /// Prepares an asynchronous raw CBOR call on this route (callback form). `on_done` owns the
+    /// response it gets: a marked one is its to wipe. A failed instance does not run it.
     pub fn prepare_raw(
         &self,
         method: &str,
@@ -953,6 +988,18 @@ impl Route {
         timeout_ms: Option<u64>,
         marked: bool,
         on_done: impl FnOnce(RawCallResult) + Send + 'static,
+    ) -> Result<PreparedCall, Failure> {
+        // A response that `on_done` does not get is wiped either way.
+        let _ = marked;
+        self.prepare(method, params, timeout_ms, OnDone::Handler(Box::new(on_done)))
+    }
+
+    fn prepare(
+        &self,
+        method: &str,
+        params: &[u8],
+        timeout_ms: Option<u64>,
+        on_done: OnDone,
     ) -> Result<PreparedCall, Failure> {
         self.check_usable()?;
         let c_method = CString::new(method)
@@ -962,8 +1009,7 @@ impl Route {
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.inner.fail),
-            marked,
-            on_done: Some(Box::new(on_done)),
+            on_done,
         }));
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
@@ -1063,21 +1109,9 @@ impl Route {
             Ok(b) => b,
             Err(f) => return AsyncCall::immediate_err(f),
         };
-        let waiter = Arc::new(AsyncWaiter {
-            marked: sensitive_resp,
-            state: Mutex::new(AsyncWaiterState { result: None, waker: None }),
-        });
-        let waiter_tx = Arc::clone(&waiter);
-        let prep = self.prepare_raw(method, &req_bytes, timeout_ms, sensitive_resp, move |raw| {
-            let waker = {
-                let mut g = waiter_tx.state.lock().unwrap_or_else(|p| p.into_inner());
-                g.result = Some(raw);
-                g.waker.take()
-            };
-            if let Some(w) = waker {
-                w.wake();
-            }
-        });
+        let waiter = AsyncWaiter::new(sensitive_resp);
+        let on_done = OnDone::Task(Arc::clone(&waiter));
+        let prep = self.prepare(method, &req_bytes, timeout_ms, on_done);
         if sensitive_req {
             req_bytes.wipe();
         }
@@ -1113,21 +1147,9 @@ impl Route {
             Ok(b) => b,
             Err(f) => return AsyncCall::immediate_err(f),
         };
-        let waiter = Arc::new(AsyncWaiter {
-            marked: true,
-            state: Mutex::new(AsyncWaiterState { result: None, waker: None }),
-        });
-        let waiter_tx = Arc::clone(&waiter);
-        let prep = self.prepare_raw(method, &req_bytes, timeout_ms, true, move |raw| {
-            let waker = {
-                let mut g = waiter_tx.state.lock().unwrap_or_else(|p| p.into_inner());
-                g.result = Some(raw);
-                g.waker.take()
-            };
-            if let Some(w) = waker {
-                w.wake();
-            }
-        });
+        let waiter = AsyncWaiter::new(true);
+        let on_done = OnDone::Task(Arc::clone(&waiter));
+        let prep = self.prepare(method, &req_bytes, timeout_ms, on_done);
         if sensitive_req {
             req_bytes.wipe();
         }
@@ -1446,8 +1468,7 @@ impl RouteSet {
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.fail),
-            marked: false,
-            on_done: Some(Box::new(on_done)),
+            on_done: OnDone::Handler(Box::new(on_done)),
         }));
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
@@ -1808,8 +1829,7 @@ mod tests {
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             fail: Arc::new(FailState::new()),
             call_id: id1,
-            marked: false,
-            on_done: Some(Box::new(move |_res| {
+            on_done: OnDone::Handler(Box::new(move |_res| {
                 // Dropping the PreparedCall INSIDE its own completion must hand off release!
                 let _ = holder_cb.lock().unwrap().take();
             })),
@@ -2193,22 +2213,70 @@ mod tests {
         assert_eq!(reason(&route).as_deref(), Some("panic in `route end handler`"));
 
         let route = new_route(handle(), None);
-        let cb = Box::into_raw(Box::new(CompletionBox {
+        let cb = CompletionBox {
             call_id: route.inner.releases.alloc_id(),
             fail: Arc::clone(&route.inner.fail),
-            marked: false,
-            on_done: Some(Box::new(|_| panic!("a probe's panic"))),
-        }));
+            on_done: OnDone::Handler(Box::new(|_| panic!("a probe's panic"))),
+        };
+        // SAFETY: the call's one completion.
+        unsafe { complete_ok(cb, &[]) };
+        assert_eq!(reason(&route).as_deref(), Some("panic in `completion handler`"));
+    }
+
+    unsafe fn complete_ok(cb: CompletionBox, response: &[u8]) {
+        let cb = Box::into_raw(Box::new(cb));
         // SAFETY: the call's one completion, whose user data is `cb`.
         unsafe {
             consumer_complete_trampoline(
                 cb.cast(),
                 LogosResult::OK,
-                std::ptr::null(),
-                0,
+                response.as_ptr(),
+                response.len(),
                 LogosResponseOwner::EMPTY,
             );
         }
-        assert_eq!(reason(&route).as_deref(), Some("panic in `completion handler`"));
+    }
+
+    /// [G612] (Fable P12) A failed instance starts no handler of the consumer's, but the SDK's own
+    /// part of each goes on: a task that awaits a call wakes, with MODULE_ERROR for the result.
+    #[test]
+    fn a_failed_instance_starts_no_handler() {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = || {
+            let ran = Arc::clone(&ran);
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let (event, sub_end, route_end, done) = (count(), count(), count(), count());
+        let route = new_route(mock_handle(|| {}).0, Some(Box::new(move |_| route_end())));
+        let on_end: SubscriptionEndCallback = Box::new(move |_| sub_end());
+        let sub = route.subscribe_raw(c"a.b_event", Box::new(move |_| event()), Some(on_end));
+        let sub = sub.unwrap();
+        let fail = Arc::clone(&route.inner.fail);
+        assert!(fail.fail("a probe's failure".to_owned()));
+
+        sub.inner.push_event(vec![0xA0]);
+        sub.inner.signal_runtime_end(ErrorCode::NotReady);
+        let worker = sub.inner.worker.lock().unwrap().take().unwrap();
+        worker.join().unwrap();
+        assert!(sub.inner.end_fired.load(Ordering::SeqCst), "the subscription ended");
+
+        let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };
+        // SAFETY: the call's user data is `st`.
+        unsafe {
+            route_end_trampoline(ErrorCode::NotReady.raw(), (&raw const st).cast_mut().cast())
+        };
+
+        let call_id = route.inner.releases.alloc_id();
+        let waiter = AsyncWaiter::new(false);
+        for on_done in [OnDone::Handler(Box::new(move |_| done())), OnDone::Task(waiter.clone())] {
+            let cb = CompletionBox { call_id, fail: Arc::clone(&fail), on_done };
+            // SAFETY: each call's one completion.
+            unsafe { complete_ok(cb, &[0xA0]) };
+        }
+        let result = waiter.state.lock().unwrap().result.take();
+        assert_eq!(result, Some(Err(Failure::module(FAILED_MESSAGE))));
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
     }
 }

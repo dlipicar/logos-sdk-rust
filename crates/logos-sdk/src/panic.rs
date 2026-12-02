@@ -255,9 +255,12 @@ impl FailState {
     }
 
     /// Runs an author's callback that answers no call: a posted closure, a consumer's handler. A
-    /// panic fails the instance, with `what` in place of a method's name [G611, G612].
+    /// panic fails the instance, with `what` in place of a method's name [G611, G612]. On a failed
+    /// instance it is dropped unrun (Fable P12): what it owns is cleaned up by its drop.
     pub(crate) fn guard_callback(&self, what: &str, f: impl FnOnce()) {
-        if catch(f).is_err() {
+        if self.is_failed() {
+            drop_quietly(f);
+        } else if catch(f).is_err() {
             let _ = self.fail(panic_message(what));
         }
     }
@@ -362,6 +365,28 @@ mod tests {
         });
         assert_eq!((g, ran.get()), (Guarded::AlreadyFailed, false));
         assert_eq!(message(&r), FAILED_MESSAGE);
+    }
+
+    /// [G612] (Fable P12) No handler starts on a failed instance.
+    #[test]
+    fn a_failed_instance_runs_no_callback() {
+        let state = FailState::new();
+        let ran = Cell::new(0);
+        state.guard_callback("event handler", || ran.set(1));
+        assert_eq!(ran.get(), 1);
+        state.guard_callback("event handler", || panic!("a probe's panic"));
+        state.guard_callback("event handler", || ran.set(2));
+        assert_eq!(ran.get(), 1);
+        // Nor does what a skipped handler holds get out of the catch.
+        struct Bomb;
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                panic!("a probe's panic");
+            }
+        }
+        let held = Bomb;
+        state.guard_callback("event handler", move || drop(held));
+        assert_eq!(state.reason(), Some("panic in `event handler`"));
     }
 
     #[test]

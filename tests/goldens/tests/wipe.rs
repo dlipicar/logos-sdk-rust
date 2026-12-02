@@ -11,7 +11,8 @@ use goldens::ledger_module_types::ledger::{
     PostRequest, PostResponse, ProbeRequest, ProbeResponse, SealRequest, SealResponse, WaitRequest,
     WaitResponse,
 };
-use logos_sdk::async_provider::{ConfinedHooks, ConfinedModuleInit, Invocation};
+use logos_sdk::async_provider::{ConfinedHooks, ConfinedModuleInit, ConfinedServices, Invocation};
+use logos_sdk::consumer::{PreparedCall, RouteSet};
 use logos_sdk::failure::{ErrorCode, Failure};
 use logos_sdk::panic::FAILED_MESSAGE;
 use logos_sdk::typed::{BoundedBytes, BoundedText, to_cbor};
@@ -21,6 +22,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SECRET: [u8; 24] = *b"\xC5the marked payload\xC5\x3A\xC5\x3A\xC5";
@@ -59,12 +61,16 @@ static ALLOCATOR: Reading = Reading;
 
 type Answer<T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + 'static>>;
 
-struct Ledger(&'static Runtime);
+struct Ledger(&'static Runtime, ConfinedServices, Mutex<Vec<(PreparedCall, RouteSet)>>);
+
+/// Completion handlers that ran.
+static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
 
 impl ConfinedProvider for Ledger {
     fn init(init: ConfinedModuleInit) -> Result<Self, Failure> {
         // SAFETY: the binding is the test's, whose state is its leaked `Runtime`.
-        Ok(Ledger(unsafe { &*(*init.services.runtime_control()).state.cast::<Runtime>() }))
+        let runtime = unsafe { &*(*init.services.runtime_control()).state.cast::<Runtime>() };
+        Ok(Ledger(runtime, init.services, Mutex::default()))
     }
 
     /// Keeps the module thread until the gate opens, then panics.
@@ -74,8 +80,18 @@ impl ConfinedProvider for Ledger {
         panic!("a probe's panic")
     }
 
+    /// A consumer's call.
     fn probe(self: Rc<Self>, _: Invocation, _: ProbeRequest) -> Answer<ProbeResponse> {
-        Box::pin(async { Err(Failure::module("not a probe of this test")) })
+        Box::pin(async move {
+            let set = RouteSet::new_confined(&self.1)?;
+            let call = set.prepare_rc_raw("probe", &[0xA0], None, |r| {
+                COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+                r.unwrap().wipe();
+            })?;
+            call.submit();
+            self.2.lock().unwrap().push((call, set));
+            Err(Failure::new(ErrorCode::NotReady, "submitted"))
+        })
     }
 
     fn seal(
@@ -89,7 +105,7 @@ impl ConfinedProvider for Ledger {
     }
 
     fn wait(self: Rc<Self>, _: Invocation, _: WaitRequest) -> Answer<WaitResponse> {
-        Box::pin(async { Err(Failure::module("not a probe of this test")) })
+        panic!("a probe's panic")
     }
 }
 
@@ -152,6 +168,24 @@ fn marked_payloads_are_wiped() {
     assert_eq!(within(&deferred, "a queued invocation"), failed);
     drop(inst);
     assert_eq!(unwiped(), 0, "entries of a failed instance");
+
+    // A completion's response, before and after the instance failed. No handler gets the second.
+    for (fails, handled) in [(false, 1), (true, 0)] {
+        let inst = Ledgers::new(&BINDING);
+        let rt = inst.runtime;
+        *rt.response.lock().unwrap() = leaked;
+        rt.gate_calls.store(true, Ordering::SeqCst);
+        let probe = to_cbor(&ProbeRequest { channel: 1, value: 1 });
+        assert_eq!(inst.dispatch_with("probe", &probe).0, ErrorCode::NotReady);
+        if fails {
+            let wait = to_cbor(&WaitRequest { channel: 1, millis: 1, value: 1 });
+            assert_eq!(inst.dispatch_with("wait", &wait).0, ErrorCode::Module);
+        }
+        rt.open_gate();
+        rt.wait_for_completion();
+        assert_eq!(COMPLETIONS.swap(0, Ordering::SeqCst), handled);
+        assert_eq!(unwiped(), 0, "a completion, the instance failed: {fails}");
+    }
 
     params.wipe();
     invalid.wipe();

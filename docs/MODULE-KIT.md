@@ -101,8 +101,9 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
 - On the first caught panic in a ready instance: the failing call answers `MODULE_ERROR`, the
   instance enters the failed state (every subsequent call answers `MODULE_ERROR`, a confined
   instance's calls in flight are answered `MODULE_ERROR` and their tasks dropped, queued lane jobs
-  drain as `MODULE_ERROR`, running lane job results are replaced with `MODULE_ERROR`, and author
-  posted closures are skipped), and the SDK submits one prepared `report_failure` call to Runtime
+  drain as `MODULE_ERROR`, running lane job results are replaced with `MODULE_ERROR`, and no posted
+  closure, event, end or completion handler of yours starts any more; a task that awaits a consumer's
+  call wakes with `MODULE_ERROR`), and the SDK submits one prepared `report_failure` call to Runtime
   Control carrying fixed text `"panic in \`<method>\`"` — never the panic payload.
 - A panic in a callback that answers no call (a posted closure, an event, end or completion
   handler) fails the instance the same way. The report names the kind of callback.
