@@ -25,6 +25,7 @@ use crate::runtime_control::logos::runtime_control::{
 };
 use crate::schema;
 use crate::service::{CompletionGuard, ServiceThread, is_in_completion, is_in_rc_end_callback};
+use crate::threads;
 use crate::typed::{self, BoundedText, Typed};
 use crate::wipe::{Sensitive, Wipe};
 use std::cell::Cell;
@@ -456,6 +457,8 @@ pub type SubscriptionEndCallback = Box<dyn FnOnce(ErrorCode) + Send + 'static>;
 pub type RouteEndCallback = Box<dyn Fn(ErrorCode) + Send + Sync + 'static>;
 
 struct SubQueue {
+    /// The Runtime has the subscription, and its id is known. Nothing is delivered before that.
+    admitted: bool,
     events: VecDeque<Vec<u8>>,
     overflowed: bool,
     runtime_end: Option<ErrorCode>,
@@ -549,7 +552,10 @@ fn subscription_delivery_loop(sub: Arc<SubShared>) {
     loop {
         let step = {
             let mut g = sub.queue.lock().unwrap_or_else(|p| p.into_inner());
-            while g.events.is_empty() && !g.closed && !g.overflowed && g.runtime_end.is_none() {
+            while !g.closed
+                && (!g.admitted
+                    || (g.events.is_empty() && !g.overflowed && g.runtime_end.is_none()))
+            {
                 g = sub.cv.wait(g).unwrap_or_else(|p| p.into_inner());
             }
             if let Some(ev) = g.events.pop_front() {
@@ -1201,6 +1207,7 @@ impl Route {
             end_fired: AtomicBool::new(false),
             unsubscribed: AtomicBool::new(false),
             queue: Mutex::new(SubQueue {
+                admitted: false,
                 events: VecDeque::new(),
                 overflowed: false,
                 runtime_end: None,
@@ -1209,9 +1216,14 @@ impl Route {
             cv: Condvar::new(),
             worker: Mutex::new(None),
         });
-        // We need the real `sub_id` from `vtable.subscribe` while ensuring any event arriving
-        // concurrently inside `subscribe` already reaches the queue! So we allocate a slot first,
-        // pass `SubEventCbState` pointing to `Arc<SubShared>`, then record `sub_id` in `subs`.
+        // The worker comes first, so a failure to start it leaves nothing to undo at the Runtime.
+        let sub_for_loop = Arc::clone(&placeholder_sub);
+        let handle = threads::start(format!("lcn-sub-{}", self.inner.id), move || {
+            subscription_delivery_loop(sub_for_loop);
+        })?;
+        *placeholder_sub.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        // An event that arrives inside `subscribe` already reaches the queue. The worker begins with
+        // it once the id is known.
         let cb_ptr =
             Box::into_raw(Box::new(SubEventCbState { sub: Arc::downgrade(&placeholder_sub) }));
         let mut sub_id: LogosSubscriptionId = 0;
@@ -1228,7 +1240,9 @@ impl Route {
             )
         };
         if r.code != ErrorCode::Ok.raw() {
-            // SAFETY: subscribe failed so handler will never run.
+            // Its id is none, so this stops the worker and calls no one.
+            let _ = placeholder_sub.unsubscribe_and_stop();
+            // SAFETY: a failed `subscribe` does not invoke the handler (INTERFACE §2.5).
             unsafe { drop(Box::from_raw(cb_ptr)) };
             // SAFETY: reading returned status.
             return match unsafe { read_status(r) } {
@@ -1236,15 +1250,12 @@ impl Route {
                 Err(f) => Err(f),
             };
         }
-        placeholder_sub.sub_id.store(sub_id, Ordering::SeqCst);
-        // Start delivery worker thread now that the subscription is admitted.
-        let sub_for_loop = Arc::clone(&placeholder_sub);
-        let handle = std::thread::Builder::new()
-            .name(format!("lcn-sub-{sub_id}"))
-            .spawn(move || subscription_delivery_loop(sub_for_loop))
-            .map_err(|e| Failure::module(format!("failed to start subscription thread: {e}")))?;
-        *placeholder_sub.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        // `sub_cbs` keeps the handler's state until the route's release has returned [SPEC INTERFACE
+        // §2.5]. No path from here on frees it earlier.
         self.sub_cbs.lock().unwrap_or_else(|p| p.into_inner()).push(cb_ptr as usize);
+        placeholder_sub.sub_id.store(sub_id, Ordering::SeqCst);
+        placeholder_sub.queue.lock().unwrap_or_else(|p| p.into_inner()).admitted = true;
+        placeholder_sub.cv.notify_all();
         self.inner
             .subs
             .lock()
@@ -1910,6 +1921,8 @@ mod tests {
         overlaps: AtomicUsize,
         operations: AtomicUsize,
         released: AtomicUsize,
+        /// `subscribe` delivers an event before it returns.
+        early_event: AtomicBool,
         /// What a call runs while it is in progress.
         in_call: Box<dyn Fn() + Send + Sync>,
     }
@@ -1967,13 +1980,19 @@ mod tests {
     unsafe extern "C" fn mock_subscribe(
         route: *mut LogosRouteHandle,
         _: *const c_char,
-        _: Option<crate::abi::LogosEventHandler>,
-        _: *mut c_void,
+        handler: Option<crate::abi::LogosEventHandler>,
+        user_data: *mut c_void,
         out: *mut LogosSubscriptionId,
     ) -> LogosResult {
         // SAFETY: a test's handle, and the SDK's output pointer.
         unsafe {
-            mock(route).during(pause);
+            let m = mock(route);
+            m.during(pause);
+            if m.early_event.load(Ordering::SeqCst) {
+                handler.unwrap()(c"a.b_event".as_ptr(), [0xA0u8].as_ptr(), 1, user_data);
+                // Time for a worker that would not wait for the id.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             *out = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
         }
         LogosResult::OK
@@ -2057,6 +2076,7 @@ mod tests {
             overlaps: AtomicUsize::new(0),
             operations: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
+            early_event: AtomicBool::new(false),
             in_call: Box::new(in_call),
         }));
         let handle = LogosRouteHandle {
@@ -2178,6 +2198,24 @@ mod tests {
         std::thread::spawn(move || tx.send(route.call_raw("ping", &[0xA0])));
         assert_eq!(rx.recv_timeout(HUNG), Ok(Ok(vec![0xA0])), "the call waited for itself");
         assert_eq!(m.overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    /// The worker starts before `subscribe`: its failure leaves no subscription behind. Nor does a
+    /// worker deliver an event before the subscription has its id.
+    #[test]
+    fn a_subscriptions_worker_starts_first() {
+        let (route, m) = mock_route(|| {});
+        crate::threads::fail_start(1);
+        let f = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None).unwrap_err();
+        assert_eq!(f.code(), ErrorCode::Module);
+        assert_eq!(m.operations.load(Ordering::SeqCst), 0, "subscribed without a worker");
+
+        m.early_event.store(true, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let on_event: EventCallback =
+            Box::new(move |_| tx.send(ACTIVE_SUB_ID.with(Cell::get)).unwrap());
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        assert_eq!(rx.recv_timeout(HUNG), Ok(sub.id()));
     }
 
     /// [G611, G612] A panic in any of a consumer's handlers fails the instance.
