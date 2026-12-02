@@ -1077,6 +1077,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_1_addr__ = out_1__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::pick(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -1095,6 +1096,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_shapes_Pick_response_t) = loc_1__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -1114,6 +1116,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 };
                 let owner_addr__ = response_owner as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::ping(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -1131,6 +1134,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -1264,6 +1268,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_58_addr__ = out_58__ as usize;
                 let out_59_addr__ = out_59__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::reflect(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -1382,6 +1387,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_30_addr__ as *mut u64) = loc_30__; } unsafe { *(out_31_addr__ as *mut i64) = loc_31__; } unsafe { *(out_32_addr__ as *mut *const ::std::ffi::c_char) = loc_32__; } unsafe { *(out_33_addr__ as *mut [u8; 32]) = loc_33__; } unsafe { *(out_34_addr__ as *mut *mut t__::C::logos_shapes_Reflect_response_E_LI_t) = loc_34__; } unsafe { *(out_35_addr__ as *mut usize) = loc_35__; } unsafe { *(out_36_addr__ as *mut *mut t__::C::logos_shapes_Reflect_response_F_LI_t) = loc_36__; } unsafe { *(out_37_addr__ as *mut usize) = loc_37__; } unsafe { *(out_38_addr__ as *mut t__::C::logos_shapes_Reflect_response_G_t) = loc_38__; } unsafe { *(out_39_addr__ as *mut bool) = loc_39__; } unsafe { *(out_40_addr__ as *mut u64) = loc_40__; } unsafe { *(out_41_addr__ as *mut t__::C::logos_shapes_Reflect_response_H_TU1_t) = loc_41__; } unsafe { *(out_42_addr__ as *mut sdk__::abi::c::logos_schema_commitment_t) = loc_42__; } unsafe { *(out_43_addr__ as *mut sdk__::abi::c::logos_tuple_size_0_t) = loc_43__; } unsafe { *(out_44_addr__ as *mut sdk__::abi::c::logos_bstr_size_0_t) = loc_44__; } unsafe { *(out_45_addr__ as *mut i8) = loc_45__; } unsafe { *(out_46_addr__ as *mut u16) = loc_46__; } unsafe { *(out_47_addr__ as *mut t__::C::logos_shapes_Counter_t) = loc_47__; } unsafe { *(out_48_addr__ as *mut sdk__::abi::c::logos_error_code_t) = loc_48__; } unsafe { *(out_49_addr__ as *mut bool) = loc_49__; } unsafe { *(out_50_addr__ as *mut sdk__::abi::c::logos_error_detail_t) = loc_50__; } unsafe { *(out_51_addr__ as *mut t__::C::logos_shapes_Names_t) = loc_51__; } unsafe { *(out_52_addr__ as *mut *const u8) = loc_52__; } unsafe { *(out_53_addr__ as *mut usize) = loc_53__; } unsafe { *(out_54_addr__ as *mut *mut t__::C::logos_shapes_Entry_t) = loc_54__; } unsafe { *(out_55_addr__ as *mut usize) = loc_55__; } unsafe { *(out_56_addr__ as *mut t__::C::logos_shapes_Tree_t) = loc_56__; } unsafe { *(out_57_addr__ as *mut t__::C::logos_shapes_Reflect_response_V_t) = loc_57__; } unsafe { *(out_58_addr__ as *mut t__::C::logos_shapes_Blob_t) = loc_58__; } unsafe { *(out_59_addr__ as *mut t__::C::logos_shapes_Digest_t) = loc_59__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()

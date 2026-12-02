@@ -92,6 +92,8 @@ struct InvocationInner {
     uses_ended: Condvar,
     cancel_state: Mutex<CancelState>,
     outstanding: Option<Arc<OutstandingInvocations>>,
+    /// The instance's, for the invocations that its entries make.
+    fail: Option<Arc<FailState>>,
 }
 
 /// The uses of an invocation's context in progress, on any of the module's threads. The context
@@ -170,6 +172,7 @@ impl Invocation {
                 uses_ended: Condvar::new(),
                 cancel_state: Mutex::new(CancelState { wakers: Vec::new(), cancel_hook: None }),
                 outstanding: None,
+                fail: None,
             }),
         }
     }
@@ -203,7 +206,25 @@ impl Invocation {
                 uses_ended: Condvar::new(),
                 cancel_state: Mutex::new(CancelState { wakers: Vec::new(), cancel_hook: None }),
                 outstanding: Some(outstanding),
+                fail: None,
             }),
+        }
+    }
+
+    /// The same invocation, new and not shared yet, of the instance that `fail` is for.
+    fn of_instance(mut self, fail: &Arc<FailState>) -> Self {
+        Arc::get_mut(&mut self.inner).expect("a new invocation").fail = Some(Arc::clone(fail));
+        self
+    }
+
+    /// MODULE_ERROR once the instance has failed. A typed call's generated future asks this after the
+    /// handler returned and right before it writes the owner and the outputs, for a nonzero result
+    /// must leave both as they were [SPEC INTERFACE §2.4]. That decides the call: a failure after it
+    /// is later than the answer.
+    pub fn check_instance(&self) -> Result<(), Failure> {
+        match &self.inner.fail {
+            Some(fail) if fail.is_failed() => Err(Failure::module(panic::FAILED_MESSAGE)),
+            _ => Ok(()),
         }
     }
 
@@ -1710,7 +1731,7 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         let services = ConfinedServices { inner: Arc::clone(&inst.shared) };
         let sync_ctx = services.current_sync_invocation();
         // SAFETY: `sync_ctx` stays valid until this synchronous typed call returns.
-        let inv = unsafe { Invocation::for_sync(sync_ctx) };
+        let inv = unsafe { Invocation::for_sync(sync_ctx) }.of_instance(&inst.shared.fail_state);
 
         // The name a panic's message gives, as shared mode's.
         let name = binding.methods.get(method).copied().unwrap_or("call");
@@ -1756,8 +1777,9 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
             // handing it back to the calling thread!
             let finish = Box::new(move |outcome: Result<LogosResult, panic::Panicked>| {
                 reply.answer(match outcome {
-                    Ok(_) if fail_state.is_failed() => Err(Failure::module(panic::FAILED_MESSAGE)),
+                    // The outputs are written, so the call is decided (`Invocation::check_instance`).
                     Ok(r) if r.code == ErrorCode::Ok.raw() => Ok(()),
+                    Ok(_) if fail_state.is_failed() => Err(Failure::module(panic::FAILED_MESSAGE)),
                     // SAFETY: `r` was just produced on this thread.
                     Ok(r) => unsafe { read_status(r) },
                     Err(panic::Panicked) => Err(services.record_panic(name)),

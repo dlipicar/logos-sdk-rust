@@ -210,6 +210,10 @@ impl Probe {
                 Forever(rt).await;
                 unreachable!()
             }
+            "late_failure" => {
+                self.services.record_panic("another thread's");
+                Ok(vec![0xA0])
+            }
             other => Err(Failure::module(format!("no probe named {other}"))),
         }
     }
@@ -278,7 +282,7 @@ static BINDING: Binding = Binding {
     module: c"probe_module",
     exports: &[],
     call_surface: None,
-    methods: &["hold", "panic", "echo"],
+    methods: &["hold", "panic", "echo", "late_failure"],
 };
 
 type ProbeInstance = Instance<ConfinedHooks<Probe>>;
@@ -305,6 +309,18 @@ fn a_panic_answers_every_call_in_flight() {
     let runtime = inst.runtime;
     drop(inst);
     assert_eq!(runtime.reports.load(Ordering::SeqCst), 1);
+}
+
+/// [SPEC INTERFACE §2.4] A typed call's future that ends with OK has written the outputs, so a failure
+/// of the instance since then is later than the answer. A dispatch writes its outputs last.
+#[test]
+fn a_written_answer_stands() {
+    let inst = ProbeInstance::new(&BINDING);
+    assert_eq!(inst.call(3), (ErrorCode::Ok, String::new()));
+    let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
+    assert_eq!(inst.dispatch("echo"), failed, "a later call");
+    let inst = ProbeInstance::new(&BINDING);
+    assert_eq!(inst.dispatch("late_failure"), failed);
 }
 
 /// [G611] A panic in a lane job answers the job's own call, whichever entry it came through, and

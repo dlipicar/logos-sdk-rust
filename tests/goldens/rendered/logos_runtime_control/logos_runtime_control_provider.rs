@@ -4147,6 +4147,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::apply_configuration(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4165,6 +4166,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Apply_configuration_response_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4193,6 +4195,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_3_addr__ = out_3__ as usize;
                 let out_4_addr__ = out_4__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::close_route(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4218,6 +4221,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_3_addr__ as *mut t__::C::logos_logos_NS_runtime_Route_id_t) = loc_3__; } unsafe { *(out_4_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Route_state_t) = loc_4__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4243,6 +4247,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::create_module(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4261,6 +4266,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Create_module_response_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4291,6 +4297,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2_addr__ = out_2__ as usize;
                 let out_3_addr__ = out_3__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::describe_provider(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4317,6 +4324,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_provider_address_t) = loc_1__; } unsafe { *(out_2_addr__ as *mut t__::C::logos_bstr_size_1_8388608_t) = loc_2__; } unsafe { *(out_3_addr__ as *mut usize) = loc_3__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4357,6 +4365,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_9_addr__ = out_9__ as usize;
                 let out_10_addr__ = out_10__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::establish_route(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4388,6 +4397,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_6_addr__ as *mut *mut t__::C::logos_logos_NS_runtime_control_Route_continuation_t) = loc_6__; } unsafe { *(out_7_addr__ as *mut usize) = loc_7__; } unsafe { *(out_8_addr__ as *mut bool) = loc_8__; } unsafe { *(out_9_addr__ as *mut *mut t__::C::logos_logos_NS_runtime_control_Route_record_t) = loc_9__; } unsafe { *(out_10_addr__ as *mut usize) = loc_10__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4415,6 +4425,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_1_addr__ = out_1__ as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_configuration(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4440,6 +4451,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_module_configuration_Configuration_state_t) = loc_1__; } unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4470,6 +4482,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2_addr__ = out_2__ as usize;
                 let out_3_addr__ = out_3__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_configuration_schema(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4499,6 +4512,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_module_configuration_Schema_binding_t) = loc_1__; } unsafe { *(out_2_addr__ as *mut u64) = loc_2__; } unsafe { *(out_3_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t) = loc_3__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4526,6 +4540,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_1_addr__ = out_1__ as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_configuration_summary(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4551,6 +4566,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_module_configuration_Configuration_state_summary_t) = loc_1__; } unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4573,6 +4589,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_0_addr__ = out_0__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_execution_permissions(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4591,6 +4608,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_0_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Get_execution_permissions_response_t) = loc_0__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4636,6 +4654,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_7_addr__ = out_7__ as usize;
                 let out_8_addr__ = out_8__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_execution_summary(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4679,6 +4698,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Execution_state_t) = loc_1__; } unsafe { *(out_2_addr__ as *mut bool) = loc_2__; } unsafe { *(out_3_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Failure_code_t) = loc_3__; } unsafe { *(out_4_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Get_execution_summary_response_Realization_t) = loc_4__; } unsafe { *(out_5_addr__ as *mut bool) = loc_5__; } unsafe { *(out_6_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Execution_selection_t) = loc_6__; } unsafe { *(out_7_addr__ as *mut t__::C::logos_logos_NS_runtime_control_State_t) = loc_7__; } unsafe { *(out_8_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t) = loc_8__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4706,6 +4726,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_1_addr__ = out_1__ as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_permission_settings(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4731,6 +4752,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Permission_settings_state_t) = loc_1__; } unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4790,6 +4812,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_15_addr__ = out_15__ as usize;
                 let out_16_addr__ = out_16__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_readiness(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4840,6 +4863,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_5_addr__ as *mut bool) = loc_5__; } unsafe { *(out_6_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Execution_state_t) = loc_6__; } unsafe { *(out_7_addr__ as *mut bool) = loc_7__; } unsafe { *(out_8_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Failure_code_t) = loc_8__; } unsafe { *(out_9_addr__ as *mut bool) = loc_9__; } unsafe { *(out_10_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_id_t) = loc_10__; } unsafe { *(out_11_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_name_t) = loc_11__; } unsafe { *(out_12_addr__ as *mut bool) = loc_12__; } unsafe { *(out_13_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_provider_address_t) = loc_13__; } unsafe { *(out_14_addr__ as *mut bool) = loc_14__; } unsafe { *(out_15_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Reason_t) = loc_15__; } unsafe { *(out_16_addr__ as *mut t__::C::logos_logos_NS_runtime_control_State_t) = loc_16__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4862,6 +4886,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_0_addr__ = out_0__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::get_self(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4883,6 +4908,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_0_addr__ as *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t) = loc_0__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4919,6 +4945,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_10_addr__ = out_10__ as usize;
                 let out_11_addr__ = out_11__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::list_modules(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4946,6 +4973,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_8_addr__ as *mut *mut t__::C::logos_logos_NS_runtime_control_Module_record_t) = loc_8__; } unsafe { *(out_9_addr__ as *mut usize) = loc_9__; } unsafe { *(out_10_addr__ as *mut bool) = loc_10__; } unsafe { *(out_11_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Cursor_t) = loc_11__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -4982,6 +5010,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_10_addr__ = out_10__ as usize;
                 let out_11_addr__ = out_11__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::list_provider_exports(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5009,6 +5038,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_8_addr__ as *mut *mut t__::C::logos_logos_NS_runtime_control_Provider_export_record_t) = loc_8__; } unsafe { *(out_9_addr__ as *mut usize) = loc_9__; } unsafe { *(out_10_addr__ as *mut bool) = loc_10__; } unsafe { *(out_11_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Cursor_t) = loc_11__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5043,6 +5073,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_6_addr__ = out_6__ as usize;
                 let out_7_addr__ = out_7__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::list_remote_listeners(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5070,6 +5101,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_4_addr__ as *mut *mut t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t) = loc_4__; } unsafe { *(out_5_addr__ as *mut usize) = loc_5__; } unsafe { *(out_6_addr__ as *mut bool) = loc_6__; } unsafe { *(out_7_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Cursor_t) = loc_7__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5106,6 +5138,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_10_addr__ = out_10__ as usize;
                 let out_11_addr__ = out_11__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::list_routes(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5133,6 +5166,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_8_addr__ as *mut bool) = loc_8__; } unsafe { *(out_9_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Cursor_t) = loc_9__; } unsafe { *(out_10_addr__ as *mut *mut t__::C::logos_logos_NS_runtime_control_Route_record_t) = loc_10__; } unsafe { *(out_11_addr__ as *mut usize) = loc_11__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5159,6 +5193,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_3_addr__ = out_3__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::recover_module(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5177,6 +5212,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_3_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Recover_module_response_t) = loc_3__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5202,6 +5238,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::renew_route(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5223,6 +5260,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Route_record_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5244,6 +5282,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 };
                 let owner_addr__ = response_owner as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::report_failure(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5261,6 +5300,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5286,6 +5326,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::retire_module(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5304,6 +5345,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_2_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Retire_module_response_t) = loc_2__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5328,6 +5370,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_1_addr__ = out_1__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::set_provider_export(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5349,6 +5392,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Provider_export_record_t) = loc_1__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5373,6 +5417,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_1_addr__ = out_1__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::set_remote_listener(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5394,6 +5439,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t) = loc_1__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5413,6 +5459,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 };
                 let owner_addr__ = response_owner as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::shutdown_runtime(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5430,6 +5477,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5457,6 +5505,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_7_addr__ = out_7__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::start_module(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5475,6 +5524,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_7_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Start_module_response_t) = loc_7__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5502,6 +5552,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_7_addr__ = out_7__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::stop_module(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5520,6 +5571,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_7_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Stop_module_response_t) = loc_7__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5544,6 +5596,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_1_addr__ = out_1__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::update_configuration(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5562,6 +5615,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_1_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Update_configuration_response_t) = loc_1__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()
@@ -5588,6 +5642,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_4_addr__ = out_4__ as usize;
                 let m__ = ::std::rc::Rc::clone(&self.0);
+                let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
                 let resp__ = match M::update_permission_settings(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5606,6 +5661,7 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 if let ::core::result::Result::Err(e__) = out_res__ {
                     return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);
                 }
+                if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }
                 unsafe { *(out_4_addr__ as *mut t__::C::logos_logos_NS_runtime_control_Update_permission_settings_response_t) = loc_4__; }
                 unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }
                 sdk__::diag::ok_result()

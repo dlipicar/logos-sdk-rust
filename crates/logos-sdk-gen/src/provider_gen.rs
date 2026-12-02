@@ -1709,6 +1709,7 @@ impl<'a> Gen<'a> {
             let _ = writeln!(
                 o,
                 "                let m__ = ::std::rc::Rc::clone(&self.0);\n                \
+                 let live__ = inv.clone();\n                \
                  ::std::boxed::Box::pin(async move {{\n                \
                  let resp__ = match M::{fn_name}(m__, inv, {pass_req}).await {{\n                    \
                      ::core::result::Result::Ok(v__) => v__,\n                    \
@@ -1897,6 +1898,13 @@ impl<'a> Gen<'a> {
             }
             let _ = writeln!(o, "                    ::core::result::Result::Ok(())");
         }
+        // [SPEC INTERFACE §2.4] Confined mode answers MODULE_ERROR for a failed instance, so that is
+        // decided before anything is written. Shared mode leaves the handler's own result as it is.
+        let decide = if confined {
+            "if let ::core::result::Result::Err(f__) = live__.check_instance() { return sdk__::diag::failure_result(&f__); }\n                "
+        } else {
+            ""
+        };
         let owner_commit = if confined {
             "unsafe { *(owner_addr__ as *mut sdk__::abi::LogosResponseOwner) = arena__.into_owner(); }"
         } else {
@@ -1910,7 +1918,7 @@ impl<'a> Gen<'a> {
              if {sresp} {{ sdk__::wipe::Wipe::wipe(&mut resp_val__); }}\n                \
              if let ::core::result::Result::Err(e__) = out_res__ {{\n                    \
                  return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, &e__);\n                }}\n                \
-             {}\n                \
+             {decide}{}\n                \
              {owner_commit}\n                \
              sdk__::diag::ok_result()\n{close_block}",
             commits.join(" ")

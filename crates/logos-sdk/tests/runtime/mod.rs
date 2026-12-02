@@ -436,6 +436,23 @@ impl<H: Hooks + 'static> Instance<H> {
         unsafe { call_on::<H>(self.binding, self.ctx, method) }
     }
 
+    /// The same with these parameters, each the address of an argument: the result's code and
+    /// message, and the response owner the call left.
+    ///
+    /// # Safety
+    ///
+    /// The addresses are of the method's argument types, and what they lead to is valid.
+    pub unsafe fn call_with(
+        &self,
+        method: usize,
+        params: &[*const c_void],
+    ) -> ((ErrorCode, String), LogosResponseOwner) {
+        let mut owner = LogosResponseOwner::EMPTY;
+        // SAFETY: the instance is live; the parameters are the caller's.
+        let r = unsafe { answer(&H::call(self.binding, method, self.ctx, &mut owner, params)) };
+        (r, owner)
+    }
+
     /// Runs `f` on a thread of its own; the receiver gets its answer.
     pub fn spawn<T: Send + 'static>(
         self: &Arc<Self>,
