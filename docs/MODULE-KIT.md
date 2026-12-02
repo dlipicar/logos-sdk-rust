@@ -56,6 +56,9 @@ Commit generated files and check freshness in CI with `logos-sdk-gen render --ch
   publisher thread bounded at **64 events or 1 MiB**, returning `Ok(())` on enqueue or
   `Err(NOT_READY)` when full — it reports enqueue status, not the Runtime callback's answer. Use
   `services.publish_async(&ev).await` when you need the Runtime's delivery status.
+- **Re-entry on the module thread (G337):** A direct subscriber of `inv.publish_scoped(...)` may call
+  your module back on its module thread. The call runs inline, and other tasks may run while it
+  waits: never hold a `RefCell` borrow across `publish_scoped`.
 - **No blocking calls on the module thread:** Synchronous `Route::call_*` and `RouteSet::call_rc_*`
   are refused with `NOT_READY` on a confined module thread to prevent deadlocks; use async
   `<method>_async(...).await` or `prepare_*`.

@@ -17,7 +17,7 @@ use logos_sdk::failure::ErrorCode;
 use logos_sdk::module::{Binding, Hooks};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ pub struct Runtime {
     /// Uses of the context that began or went on after that.
     pub late_context_uses: AtomicUsize,
     pub reports: AtomicUsize,
+    /// The instance, for a module that is re-entered on its own thread.
+    pub module: AtomicPtr<LogosModuleContext>,
     /// `_MODULE_destroy` returned: the binding is no longer the module's.
     pub destroyed: AtomicBool,
     /// Calls prepared on the binding after that.
@@ -63,6 +65,7 @@ impl Runtime {
             context_ended: AtomicBool::new(false),
             late_context_uses: AtomicUsize::new(0),
             reports: AtomicUsize::new(0),
+            module: AtomicPtr::default(),
             destroyed: AtomicBool::new(false),
             late_calls: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
@@ -283,6 +286,43 @@ static CONTEXT_VTABLE: LogosInvocationContextVtable = LogosInvocationContextVtab
     publish: Some(context_publish),
 };
 
+/// `_MODULE_dispatch` on a live instance, on this thread: the result's code and message.
+pub unsafe fn dispatch_on<H: Hooks>(
+    binding: &'static Binding,
+    ctx: *mut LogosModuleContext,
+    method: &str,
+    params: &[u8],
+) -> (ErrorCode, String) {
+    let name = CString::new(method).unwrap();
+    let (mut out, mut len) = (std::ptr::null_mut(), 0);
+    // SAFETY: the instance is the caller's, and the arguments are valid for the call.
+    unsafe {
+        let r = H::dispatch(
+            binding,
+            ctx,
+            name.as_ptr(),
+            params.as_ptr(),
+            params.len(),
+            &mut out,
+            &mut len,
+        );
+        let a = answer(&r);
+        H::free(binding, ctx, out.cast());
+        a
+    }
+}
+
+/// A `_CALL_` function on a live instance, on this thread. The probes read no parameters.
+pub unsafe fn call_on<H: Hooks>(
+    binding: &'static Binding,
+    ctx: *mut LogosModuleContext,
+    method: usize,
+) -> (ErrorCode, String) {
+    let mut owner = LogosResponseOwner::EMPTY;
+    // SAFETY: the instance is the caller's, and the arguments are valid for the call.
+    unsafe { answer(&H::call(binding, method, ctx, &mut owner, &[])) }
+}
+
 /// A live instance, entered from any thread. Dropped, it is destroyed.
 pub struct Instance<H: Hooks> {
     pub runtime: &'static Runtime,
@@ -317,6 +357,7 @@ impl<H: Hooks + 'static> Instance<H> {
         // SAFETY: a valid initialization input.
         let r = unsafe { H::init(binding, &input, &mut ctx) };
         assert_eq!(r.code, ErrorCode::Ok.raw());
+        runtime.module.store(ctx, Ordering::SeqCst);
         Arc::new(Instance { runtime, binding, ctx, _hooks: PhantomData })
     }
 
@@ -327,30 +368,14 @@ impl<H: Hooks + 'static> Instance<H> {
 
     /// `_MODULE_dispatch` with these parameters.
     pub fn dispatch_with(&self, method: &str, params: &[u8]) -> (ErrorCode, String) {
-        let name = CString::new(method).unwrap();
-        let (mut out, mut len) = (std::ptr::null_mut(), 0);
-        // SAFETY: the instance is live and the arguments are valid for the call.
-        unsafe {
-            let r = H::dispatch(
-                self.binding,
-                self.ctx,
-                name.as_ptr(),
-                params.as_ptr(),
-                params.len(),
-                &mut out,
-                &mut len,
-            );
-            let a = answer(&r);
-            H::free(self.binding, self.ctx, out.cast());
-            a
-        }
+        // SAFETY: the instance is live.
+        unsafe { dispatch_on::<H>(self.binding, self.ctx, method, params) }
     }
 
     /// The `_CALL_` function of `BINDING.methods[method]`.
     pub fn call(&self, method: usize) -> (ErrorCode, String) {
-        let mut owner = LogosResponseOwner::EMPTY;
-        // SAFETY: the instance is live; these probes read no parameters.
-        unsafe { answer(&H::call(self.binding, method, self.ctx, &mut owner, &[])) }
+        // SAFETY: the instance is live.
+        unsafe { call_on::<H>(self.binding, self.ctx, method) }
     }
 
     /// Runs `f` on a thread of its own; the receiver gets its answer.

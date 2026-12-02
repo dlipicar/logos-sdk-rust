@@ -891,6 +891,23 @@ impl ConfinedServices {
 }
 
 impl ConfinedShared {
+    /// Runs a synchronous entry's `start` on the module thread and waits for its answer. An entry
+    /// that comes on the module thread runs inline [G337]: a direct subscriber's, when a handler
+    /// published in its scope [SPEC INTERFACE §2.8].
+    fn enter<T>(
+        &self,
+        slot: &EntrySlot<T>,
+        start: impl FnOnce() + Send + 'static,
+    ) -> Result<T, Failure> {
+        if self.executor.is_current_thread() {
+            self.executor.run_until(start, || slot.is_answered());
+        } else {
+            // A refused post drops `start` and its `EntryReply`, which answers as well.
+            self.executor.poster().post_internal(start);
+        }
+        slot.wait()
+    }
+
     /// The end of the module's use of its Runtime Control binding. A detached lane's job may still
     /// fail the instance: its report is waited for, and no other begins.
     fn close_binding(&self) {
@@ -946,6 +963,10 @@ struct EntrySlot<T>(Mutex<Option<Result<T, Failure>>>, Condvar);
 impl<T> EntrySlot<T> {
     fn new() -> Arc<Self> {
         Arc::new(EntrySlot(Mutex::new(None), Condvar::new()))
+    }
+
+    fn is_answered(&self) -> bool {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).is_some()
     }
 
     fn wait(&self) -> Result<T, Failure> {
@@ -1608,8 +1629,7 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         let reply = EntryReply::new(&slot, &inst.shared.fail_state, &method_str);
         let inst_addr = module as usize;
         let inv_for_post = inv.clone();
-        // A refused post drops `reply`, which answers as well.
-        inst.shared.executor.poster().post_internal(move || {
+        let res = inst.shared.enter(&slot, move || {
             // SAFETY: running on the module thread while dispatch waits on `slot`.
             let inst = unsafe { &*(inst_addr as *const ConfinedInstance<R>) };
             // SAFETY: executing on the confined module thread.
@@ -1644,7 +1664,6 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 finish: Some(finish),
             });
         });
-        let res = slot.wait();
         inv.mark_sync_done();
         match res {
             Ok((mut bytes, sensitive)) => {
@@ -1701,10 +1720,9 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         let owner_addr = response_owner as usize;
         let param_addrs: Vec<usize> = params.iter().map(|p| *p as usize).collect();
         let inv_for_post = inv.clone();
-        // A refused post drops `reply`, which answers as well.
-        inst.shared.executor.poster().post_internal(move || {
-            // SAFETY: running on the module thread while the caller thread is blocked on `slot`,
-            // so `response_owner` and all `params` pointers remain valid until `reply` answers.
+        let res = inst.shared.enter(&slot, move || {
+            // SAFETY: running on the module thread while the caller waits on `slot`, so
+            // `response_owner` and all `params` pointers remain valid until `reply` answers.
             let inst = unsafe { &*(inst_addr as *const ConfinedInstance<R>) };
             // SAFETY: executing on the confined module thread.
             let maybe_m = unsafe { inst.clone_module_on_thread() };
@@ -1750,7 +1768,6 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 finish: Some(finish),
             });
         });
-        let res = slot.wait();
         inv.mark_sync_done();
         match res {
             Ok(()) => diag::ok_result(),

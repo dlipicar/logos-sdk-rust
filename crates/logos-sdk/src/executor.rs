@@ -39,11 +39,15 @@ thread_local! {
     static LOCAL_TASKS: RefCell<Option<LocalTaskTable>> = const { RefCell::new(None) };
 }
 
+type FinalDrop = Option<Box<dyn FnOnce() + Send + 'static>>;
 type LocalFuture = Pin<Box<dyn Future<Output = ()> + 'static>>;
 
 struct LocalTaskTable {
     next_task_id: u64,
     tasks: HashMap<u64, LocalFuture>,
+    /// The tasks being polled, out of `tasks` meanwhile: one, or more when a task re-entered its
+    /// module thread. Each with whether a wake came since its poll began.
+    polled: HashMap<u64, bool>,
     live_tasks: Arc<AtomicU64>,
     state: Arc<ExecutorState>,
 }
@@ -54,7 +58,7 @@ enum ExecMsg {
     WakeTask(u64),
     /// The instance failed: its suspended tasks are dropped, since none is polled again.
     Failed,
-    Shutdown(Option<Box<dyn FnOnce() + Send + 'static>>),
+    Shutdown(FinalDrop),
 }
 
 struct ExecQueue {
@@ -124,7 +128,12 @@ fn poll_local_task(task_id: u64) {
     let maybe_task = LOCAL_TASKS.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let table = borrow.as_mut()?;
+        if let Some(woken) = table.polled.get_mut(&task_id) {
+            *woken = true;
+            return None;
+        }
         let fut = table.tasks.remove(&task_id)?;
+        table.polled.insert(task_id, false);
         Some((fut, Arc::clone(&table.state), Arc::clone(&table.live_tasks)))
     });
     let Some((mut fut, state, live_tasks)) = maybe_task else {
@@ -132,8 +141,17 @@ fn poll_local_task(task_id: u64) {
     };
     let waker = Waker::from(Arc::new(TaskWaker { task_id, state: Arc::clone(&state) }));
     let mut cx = Context::from_waker(&waker);
-    match panic::catch(|| fut.as_mut().poll(&mut cx)) {
+    let polled = panic::catch(|| fut.as_mut().poll(&mut cx));
+    let woken = LOCAL_TASKS
+        .with(|cell| cell.borrow_mut().as_mut().and_then(|t| t.polled.remove(&task_id)))
+        .unwrap_or(false);
+    match polled {
         Ok(Poll::Ready(())) => {
+            panic::drop_quietly(fut);
+            live_tasks.fetch_sub(1, Ordering::SeqCst);
+        }
+        // It re-entered the module thread, which dropped the other tasks meanwhile.
+        Ok(Poll::Pending) if state.fail_state.is_failed() => {
             panic::drop_quietly(fut);
             live_tasks.fetch_sub(1, Ordering::SeqCst);
         }
@@ -150,6 +168,8 @@ fn poll_local_task(task_id: u64) {
             if let Some(fut) = leftover {
                 panic::drop_quietly(fut);
                 live_tasks.fetch_sub(1, Ordering::SeqCst);
+            } else if woken {
+                waker.wake();
             }
         }
         Err(panic::Panicked) => {
@@ -350,6 +370,21 @@ impl ConfinedExecutor {
         g.take().flatten()
     }
 
+    /// On the module thread: runs `f` here, then the thread's queue until `done` [G337]. An
+    /// instance being destroyed drops its tasks, which answers what they owe, and its thread stops
+    /// where it was entered from.
+    pub(crate) fn run_until(&self, f: impl FnOnce(), done: impl Fn() -> bool) {
+        debug_assert!(self.is_current_thread());
+        let _ = panic::catch(f);
+        while !done() {
+            if let Err(on_final) = run_next(&self.state) {
+                lock_queue(&self.state).msgs.push_front(ExecMsg::Shutdown(on_final));
+                drop_all_local_tasks();
+                return;
+            }
+        }
+    }
+
     /// Closes the post gate, drops remaining tasks and pending closures, and joins the module
     /// thread. Aborts the process via [`panic::fatal`] if called from the module thread itself
     /// [G338/G613].
@@ -364,7 +399,7 @@ impl ConfinedExecutor {
         self.shutdown_and_join_inner(Some(Box::new(on_final)));
     }
 
-    fn shutdown_and_join_inner(&self, on_final: Option<Box<dyn FnOnce() + Send + 'static>>) {
+    fn shutdown_and_join_inner(&self, on_final: FinalDrop) {
         if self.is_current_thread() {
             panic::fatal("destroy called on its own confined module thread");
         }
@@ -390,80 +425,80 @@ impl ConfinedExecutor {
     }
 }
 
+fn lock_queue(state: &ExecutorState) -> std::sync::MutexGuard<'_, ExecQueue> {
+    state.queue.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Waits for the module thread's next message and runs it. `Err` at the shutdown.
+fn run_next(state: &ExecutorState) -> Result<(), FinalDrop> {
+    let msg = {
+        let mut g = lock_queue(state);
+        while g.msgs.is_empty() && !g.closed {
+            g = match state.cv.wait(g) {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+        }
+        match g.msgs.pop_front() {
+            Some(m) => m,
+            None => ExecMsg::Shutdown(None),
+        }
+    };
+    match msg {
+        ExecMsg::Author(f) => {
+            // Fable P12: a failed instance does not run author posted closures.
+            if state.fail_state.is_failed() {
+                panic::drop_quietly(f);
+            } else {
+                let _ = panic::catch(f);
+            }
+        }
+        ExecMsg::Internal(f) => {
+            let _ = panic::catch(f);
+        }
+        ExecMsg::WakeTask(id) => {
+            if state.fail_state.is_failed() {
+                drop_all_local_tasks();
+            } else {
+                poll_local_task(id);
+            }
+        }
+        ExecMsg::Failed => drop_all_local_tasks(),
+        ExecMsg::Shutdown(on_final) => return Err(on_final),
+    }
+    Ok(())
+}
+
 fn executor_thread(state: Arc<ExecutorState>) {
     CURRENT_EXECUTOR_ID.with(|c| c.set(state.id));
     LOCAL_TASKS.with(|cell| {
         *cell.borrow_mut() = Some(LocalTaskTable {
             next_task_id: 1,
             tasks: HashMap::new(),
+            polled: HashMap::new(),
             live_tasks: Arc::clone(&state.live_tasks),
             state: Arc::clone(&state),
         });
     });
 
-    let mut final_drop: Option<Box<dyn FnOnce() + Send + 'static>>;
-    loop {
-        let msg = {
-            let mut g = match state.queue.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            while g.msgs.is_empty() && !g.closed {
-                g = match state.cv.wait(g) {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-            }
-            match g.msgs.pop_front() {
-                Some(m) => m,
-                None => ExecMsg::Shutdown(None),
-            }
-        };
-        match msg {
-            ExecMsg::Author(f) => {
-                // Fable P12: a failed instance does not run author posted closures.
-                if state.fail_state.is_failed() {
-                    panic::drop_quietly(f);
-                } else {
-                    let _ = panic::catch(f);
-                }
-            }
+    let mut final_drop = loop {
+        if let Err(on_final) = run_next(&state) {
+            break on_final;
+        }
+    };
+    let leftover: Vec<ExecMsg> = lock_queue(&state).msgs.drain(..).collect();
+    for m in leftover {
+        match m {
             ExecMsg::Internal(f) => {
                 let _ = panic::catch(f);
             }
-            ExecMsg::WakeTask(id) => {
-                if state.fail_state.is_failed() {
-                    drop_all_local_tasks();
-                } else {
-                    poll_local_task(id);
-                }
+            ExecMsg::Author(f) => {
+                panic::drop_quietly(f);
             }
-            ExecMsg::Failed => drop_all_local_tasks(),
-            ExecMsg::Shutdown(on_final) => {
-                final_drop = on_final;
-                let leftover: Vec<ExecMsg> = {
-                    let mut g = match state.queue.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    g.msgs.drain(..).collect()
-                };
-                for m in leftover {
-                    match m {
-                        ExecMsg::Internal(f) => {
-                            let _ = panic::catch(f);
-                        }
-                        ExecMsg::Author(f) => {
-                            panic::drop_quietly(f);
-                        }
-                        ExecMsg::Shutdown(Some(f)) if final_drop.is_none() => {
-                            final_drop = Some(f);
-                        }
-                        ExecMsg::WakeTask(_) | ExecMsg::Failed | ExecMsg::Shutdown(_) => {}
-                    }
-                }
-                break;
+            ExecMsg::Shutdown(Some(f)) if final_drop.is_none() => {
+                final_drop = Some(f);
             }
+            ExecMsg::WakeTask(_) | ExecMsg::Failed | ExecMsg::Shutdown(_) => {}
         }
     }
 

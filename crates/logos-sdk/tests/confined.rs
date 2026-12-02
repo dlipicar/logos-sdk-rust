@@ -13,7 +13,7 @@ use logos_sdk::lanes::{DestroyPolicy, FullQueuePolicy, LaneConfig, LanePool};
 use logos_sdk::module::Binding;
 use logos_sdk::panic::FAILED_MESSAGE;
 use logos_sdk::provider::ConfigurationRoots;
-use runtime::{Instance, Runtime, within};
+use runtime::{Instance, Runtime, call_on, dispatch_on, within};
 use std::ffi::c_void;
 use std::future::Future;
 use std::pin::Pin;
@@ -82,6 +82,7 @@ struct Probe {
     lane: Arc<LanePool>,
     /// A lane whose jobs outlive the instance.
     detached: Arc<LanePool>,
+    slot: Arc<Oneshot>,
 }
 
 impl Probe {
@@ -152,6 +153,48 @@ impl Probe {
                     .unwrap();
                 Ok(vec![0xA0])
             }
+            "lane_echo" => self.lane_job("lane_echo", || Ok(vec![0xA0])).await,
+            // Ends the wait of the "reentered" that entered it.
+            "send" => {
+                self.slot.send(Ok(vec![0xA0]));
+                Ok(vec![0xA0])
+            }
+            // What a direct subscriber does that this handler's publication reached.
+            "reentered" => {
+                let ctx = rt.module.load(Ordering::SeqCst);
+                type H = ConfinedHooks<Probe>;
+                // SAFETY: the instance is live: this is its handler.
+                let nested = unsafe {
+                    [
+                        dispatch_on::<H>(&BINDING, ctx, "echo", &[0xA0]),
+                        dispatch_on::<H>(&BINDING, ctx, "lane_echo", &[0xA0]),
+                        call_on::<H>(&BINDING, ctx, 2),
+                    ]
+                };
+                assert_eq!(nested.map(|(code, _)| code), [ErrorCode::Ok; 3]);
+                // The second of these takes the first's wake of this task, which is on the stack.
+                let mut waits = Receive(Arc::clone(&self.slot));
+                let mut entered = false;
+                std::future::poll_fn(move |cx| {
+                    let r = Pin::new(&mut waits).poll(cx);
+                    if !std::mem::replace(&mut entered, true) {
+                        // SAFETY: as above.
+                        unsafe {
+                            dispatch_on::<H>(&BINDING, ctx, "send", &[0xA0]);
+                            dispatch_on::<H>(&BINDING, ctx, "echo", &[0xA0]);
+                        }
+                    }
+                    r
+                })
+                .await
+            }
+            "reentered_hold" => {
+                let ctx = rt.module.load(Ordering::SeqCst);
+                // SAFETY: as above.
+                unsafe { dispatch_on::<ConfinedHooks<Probe>>(&BINDING, ctx, "hold", &[0xA0]) };
+                Forever(rt).await;
+                unreachable!()
+            }
             other => Err(Failure::module(format!("no probe named {other}"))),
         }
     }
@@ -177,7 +220,7 @@ impl ConfinedRuntime for Probe {
             on_destroy: DestroyPolicy::Detach,
             ..LaneConfig::default()
         });
-        Ok(Probe { runtime, services: init.services, lane, detached })
+        Ok(Probe { runtime, services: init.services, lane, detached, slot: Oneshot::new() })
     }
 
     fn destroy(&self) {
@@ -333,4 +376,34 @@ fn a_detached_job_reports_nothing_after_destroy() {
     runtime.open_gate();
     runtime.wait_for_waiting(2);
     assert_eq!(runtime.late_calls.load(Ordering::SeqCst), 0);
+}
+
+/// [SPEC INTERFACE §2.8] "Direct publication is a re-entrancy boundary": an entry that comes on the
+/// module thread itself runs there [G337], and a failure still answers the call it came from.
+#[test]
+fn an_entry_on_the_module_thread_runs_inline() {
+    let inst = ProbeInstance::new(&BINDING);
+    let outer = inst.spawn(|i| i.dispatch("reentered"));
+    assert_eq!(within(&outer, "a re-entered handler"), (ErrorCode::Ok, String::new()));
+
+    let outer = inst.spawn(|i| i.dispatch("reentered_hold"));
+    inst.runtime.wait_for_waiting(1);
+    assert_eq!(inst.dispatch("panic").0, ErrorCode::Module);
+    let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
+    assert_eq!(within(&outer, "a re-entered handler of a failed instance"), failed);
+}
+
+/// [G337, G338] Destroy stops a module thread that a handler entered again.
+#[test]
+fn destroy_ends_an_entry_on_the_module_thread() {
+    let inst = ProbeInstance::new(&BINDING);
+    let (deferred, _) = inst.submit(c"reentered_hold");
+    inst.runtime.wait_for_waiting(1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(inst);
+        tx.send(()).unwrap();
+    });
+    within(&rx, "destroy");
+    assert_eq!(within(&deferred, "a deferred invocation").0, ErrorCode::NotReady);
 }
