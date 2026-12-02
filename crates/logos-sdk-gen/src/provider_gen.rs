@@ -1386,11 +1386,18 @@ impl<'a> Gen<'a> {
             }
         }
 
-        // dispatch_async
+        // dispatch_async. [SPEC INTERFACE §1.4.1] Which method the parameters are for is known only
+        // inside, so a module with a marked request wipes them whatever becomes of the future.
+        let marked = self.d.surface.methods.iter().any(|m| m.sensitive_request);
+        let (own_params, params) = if marked {
+            ("let params = sdk__::wipe::Sensitive::new(params);\n        ", "params.expose()")
+        } else {
+            ("", "&params")
+        };
         let _ = writeln!(
             o,
             "    fn dispatch_async(self: ::std::rc::Rc<Self>, method: ::std::string::String, params: ::std::vec::Vec<u8>, inv: sdk__::async_provider::Invocation) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<(::std::vec::Vec<u8>, bool), sdk__::failure::Failure>> + 'static>> {{\n        \
-             ::std::boxed::Box::pin(async move {{\n            \
+             {own_params}::std::boxed::Box::pin(async move {{\n            \
              match method.as_str() {{"
         );
         for m in &self.d.surface.methods {
@@ -1405,7 +1412,7 @@ impl<'a> Gen<'a> {
             let _ = writeln!(
                 o,
                 "                {bare_lit} => {{\n                    \
-                 let req__ = sdk__::provider::decode_request::<{req_ty}>(&params, {sreq})?;\n                    \
+                 let req__ = sdk__::provider::decode_request::<{req_ty}>({params}, {sreq})?;\n                    \
                  let resp__ = M::{fn_name}(::std::rc::Rc::clone(&self.0), inv, {pass_req}).await?;\n                    \
                  let bytes__ = sdk__::provider::encode_checked_response::<{resp_ty}>({ref_resp}, {sresp})?;\n                    \
                  ::core::result::Result::Ok((bytes__, {sresp}))\n                }}"

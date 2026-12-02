@@ -326,28 +326,29 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
     fn destroy(&self) { self.0.destroy(); }
 
     fn dispatch_async(self: ::std::rc::Rc<Self>, method: ::std::string::String, params: ::std::vec::Vec<u8>, inv: sdk__::async_provider::Invocation) -> ::std::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = ::core::result::Result<(::std::vec::Vec<u8>, bool), sdk__::failure::Failure>> + 'static>> {
+        let params = sdk__::wipe::Sensitive::new(params);
         ::std::boxed::Box::pin(async move {
             match method.as_str() {
                 "post" => {
-                    let req__ = sdk__::provider::decode_request::<t__::ledger::PostRequest>(&params, false)?;
+                    let req__ = sdk__::provider::decode_request::<t__::ledger::PostRequest>(params.expose(), false)?;
                     let resp__ = M::post(::std::rc::Rc::clone(&self.0), inv, req__).await?;
                     let bytes__ = sdk__::provider::encode_checked_response::<t__::ledger::PostResponse>(&resp__, false)?;
                     ::core::result::Result::Ok((bytes__, false))
                 }
                 "probe" => {
-                    let req__ = sdk__::provider::decode_request::<t__::ledger::ProbeRequest>(&params, false)?;
+                    let req__ = sdk__::provider::decode_request::<t__::ledger::ProbeRequest>(params.expose(), false)?;
                     let resp__ = M::probe(::std::rc::Rc::clone(&self.0), inv, req__).await?;
                     let bytes__ = sdk__::provider::encode_checked_response::<t__::ledger::ProbeResponse>(&resp__, false)?;
                     ::core::result::Result::Ok((bytes__, false))
                 }
                 "seal" => {
-                    let req__ = sdk__::provider::decode_request::<t__::ledger::SealRequest>(&params, true)?;
+                    let req__ = sdk__::provider::decode_request::<t__::ledger::SealRequest>(params.expose(), true)?;
                     let resp__ = M::seal(::std::rc::Rc::clone(&self.0), inv, sdk__::wipe::Sensitive::new(req__)).await?;
                     let bytes__ = sdk__::provider::encode_checked_response::<t__::ledger::SealResponse>(resp__.expose(), true)?;
                     ::core::result::Result::Ok((bytes__, true))
                 }
                 "wait" => {
-                    let req__ = sdk__::provider::decode_request::<t__::ledger::WaitRequest>(&params, false)?;
+                    let req__ = sdk__::provider::decode_request::<t__::ledger::WaitRequest>(params.expose(), false)?;
                     let resp__ = M::wait(::std::rc::Rc::clone(&self.0), inv, req__).await?;
                     let bytes__ = sdk__::provider::encode_checked_response::<t__::ledger::WaitResponse>(&resp__, false)?;
                     ::core::result::Result::Ok((bytes__, false))
