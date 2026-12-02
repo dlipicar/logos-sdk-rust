@@ -574,9 +574,9 @@ impl<'a> Gen<'a> {
                      sdk__::convert::depth_check(f__.depth)?;\n    \
                      let s__ = unsafe {{ &*f__.src.cast::<t__::C::{tn}>() }};\n    \
                      let n__ = sdk__::arena::counted(s__.{iname}, s__.{cname})?;\n    \
-                     let mut out__ = ::std::vec::Vec::with_capacity(n__);\n    \
+                     let mut out__ = sdk__::convert::PartialArray::new(n__);\n    \
                      for i__ in 0..n__ {{ let el__ = unsafe {{ *s__.{iname}.add(i__) }}; out__.push({rd}); }}\n    \
-                     ::core::result::Result::Ok(sdk__::convert::InAction::Done(sdk__::cbor::Value::Array(out__)))\n}}\n\
+                     ::core::result::Result::Ok(sdk__::convert::InAction::Done(out__.finish()))\n}}\n\
                      #[rustfmt::skip]\nunsafe fn c_out_{tn}<'v>(a__: &mut sdk__::arena::CallArena, f__: &mut sdk__::convert::OutFrame<'v>) -> ::core::result::Result<::core::option::Option<sdk__::convert::OutFrame<'v>>, ::std::string::String> {{\n    \
                      sdk__::convert::depth_check(f__.depth)?;\n    \
                      let d__ = unsafe {{ &mut *f__.dst.cast::<t__::C::{tn}>() }};\n    \
@@ -832,7 +832,7 @@ impl<'a> Gen<'a> {
                     let guard =
                         pres_guard.as_deref().unwrap_or("").replace("NEXT_PC", &next.to_string());
                     in_arms.push(format!(
-                        "        {pc} => {{ {guard}let n__ = sdk__::arena::counted(s__.{ln}, s__.{cn})?; let mut out__ = ::std::vec::Vec::with_capacity(n__); for i__ in 0..n__ {{ let el__ = unsafe {{ *s__.{ln}.add(i__) }}; out__.push({rd}); }} f__.entries.push((sdk__::cbor::Value::text({fname_lit}), sdk__::cbor::Value::Array(out__))); f__.pc = {next}; }}"
+                        "        {pc} => {{ {guard}let n__ = sdk__::arena::counted(s__.{ln}, s__.{cn})?; let mut out__ = sdk__::convert::PartialArray::new(n__); for i__ in 0..n__ {{ let el__ = unsafe {{ *s__.{ln}.add(i__) }}; out__.push({rd}); }} f__.entries.push((sdk__::cbor::Value::text({fname_lit}), out__.finish())); f__.pc = {next}; }}"
                     ));
                     pc = next;
                 }
@@ -1531,8 +1531,11 @@ impl<'a> Gen<'a> {
                     }
                 }
                 let groups = self.group_map_members(req_fields, &half.members)?;
-                let _ =
-                    writeln!(o, "                    let mut entries__ = ::std::vec::Vec::new();");
+                let _ = writeln!(
+                    o,
+                    "                    let mut entries__ = sdk__::convert::PartialMap::new({});",
+                    groups.len()
+                );
                 for g in &groups {
                     let fname_lit = lit(&g.field.name);
                     let has_guard = if let Some(pm_idx) = g.presence_idx {
@@ -1557,13 +1560,13 @@ impl<'a> Gen<'a> {
                             if m.by_pointer {
                                 let _ = write!(
                                     o,
-                                    "let ptr__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; let ptr__ = sdk__::arena::present(ptr__)?; let val__ = unsafe {{ *ptr__ }}; entries__.push((sdk__::cbor::Value::text({fname_lit}), {}));",
+                                    "let ptr__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; let ptr__ = sdk__::arena::present(ptr__)?; let val__ = unsafe {{ *ptr__ }}; entries__.entry({fname_lit}, {});",
                                     Self::read_leaf(*leaf, "val__")
                                 );
                             } else {
                                 let _ = write!(
                                     o,
-                                    "let val__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; entries__.push((sdk__::cbor::Value::text({fname_lit}), {}));",
+                                    "let val__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; entries__.entry({fname_lit}, {});",
                                     Self::read_leaf(*leaf, "val__")
                                 );
                             }
@@ -1573,7 +1576,7 @@ impl<'a> Gen<'a> {
                             let pty = self.param_rust_type(p)?;
                             let _ = write!(
                                 o,
-                                "let ptr__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; let ptr__ = sdk__::arena::present(ptr__)?; entries__.push((sdk__::cbor::Value::text({fname_lit}), sdk__::cbor::Value::Bytes(unsafe {{ (&*ptr__)[..{n}].to_vec() }})));"
+                                "let ptr__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; let ptr__ = sdk__::arena::present(ptr__)?; entries__.entry({fname_lit}, sdk__::cbor::Value::Bytes(unsafe {{ (&*ptr__)[..{n}].to_vec() }}));"
                             );
                         }
                         FieldShapeIdx::Bytes(bmi, lmi) => {
@@ -1583,7 +1586,7 @@ impl<'a> Gen<'a> {
                             let lty = self.param_rust_type(lp)?;
                             let _ = write!(
                                 o,
-                                "let bp__: {bty} = unsafe {{ *params[{bpi}].cast::<{bty}>() }}; let bl__: {lty} = unsafe {{ *params[{lpi}].cast::<{lty}>() }}; entries__.push((sdk__::cbor::Value::text({fname_lit}), unsafe {{ sdk__::arena::in_bytes(bp__, bl__)? }}));"
+                                "let bp__: {bty} = unsafe {{ *params[{bpi}].cast::<{bty}>() }}; let bl__: {lty} = unsafe {{ *params[{lpi}].cast::<{lty}>() }}; entries__.entry({fname_lit}, unsafe {{ sdk__::arena::in_bytes(bp__, bl__)? }});"
                             );
                         }
                         FieldShapeIdx::Agg(mi, target) => {
@@ -1592,7 +1595,7 @@ impl<'a> Gen<'a> {
                             let step_in = self.step_in_path(target).unwrap();
                             let _ = write!(
                                 o,
-                                "let ptr__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe {{ sdk__::convert::run_in(sdk__::convert::InFrame::new({step_in}, ptr__.cast(), 1))? }}; entries__.push((sdk__::cbor::Value::text({fname_lit}), v__));"
+                                "let ptr__: {pty} = unsafe {{ *params[{pi}].cast::<{pty}>() }}; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe {{ sdk__::convert::run_in(sdk__::convert::InFrame::new({step_in}, ptr__.cast(), 1))? }}; entries__.entry({fname_lit}, v__);"
                             );
                         }
                         FieldShapeIdx::ListLeaf(lmi, cmi, leaf) => {
@@ -1603,7 +1606,7 @@ impl<'a> Gen<'a> {
                             let rd = Self::read_leaf(*leaf, "el__");
                             let _ = write!(
                                 o,
-                                "let lp__: {lty} = unsafe {{ *params[{lpi}].cast::<{lty}>() }}; let lc__: {cty} = unsafe {{ *params[{cpi}].cast::<{cty}>() }}; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = ::std::vec::Vec::with_capacity(n__); for i__ in 0..n__ {{ let el__ = unsafe {{ *lp__.add(i__) }}; xs__.push({rd}); }} entries__.push((sdk__::cbor::Value::text({fname_lit}), sdk__::cbor::Value::Array(xs__)));"
+                                "let lp__: {lty} = unsafe {{ *params[{lpi}].cast::<{lty}>() }}; let lc__: {cty} = unsafe {{ *params[{cpi}].cast::<{cty}>() }}; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = sdk__::convert::PartialArray::new(n__); for i__ in 0..n__ {{ let el__ = unsafe {{ *lp__.add(i__) }}; xs__.push({rd}); }} entries__.entry({fname_lit}, xs__.finish());"
                             );
                         }
                         FieldShapeIdx::ListAgg(lmi, cmi, target) => {
@@ -1614,13 +1617,13 @@ impl<'a> Gen<'a> {
                             let step_in = self.step_in_path(target).unwrap();
                             let _ = write!(
                                 o,
-                                "let lp__: {lty} = unsafe {{ *params[{lpi}].cast::<{lty}>() }}; let lc__: {cty} = unsafe {{ *params[{cpi}].cast::<{cty}>() }}; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = ::std::vec::Vec::with_capacity(n__); for i__ in 0..n__ {{ let v__ = unsafe {{ sdk__::convert::run_in(sdk__::convert::InFrame::new({step_in}, lp__.add(i__).cast(), 2))? }}; xs__.push(v__); }} entries__.push((sdk__::cbor::Value::text({fname_lit}), sdk__::cbor::Value::Array(xs__)));"
+                                "let lp__: {lty} = unsafe {{ *params[{lpi}].cast::<{lty}>() }}; let lc__: {cty} = unsafe {{ *params[{cpi}].cast::<{cty}>() }}; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = sdk__::convert::PartialArray::new(n__); for i__ in 0..n__ {{ let v__ = unsafe {{ sdk__::convert::run_in(sdk__::convert::InFrame::new({step_in}, lp__.add(i__).cast(), 2))? }}; xs__.push(v__); }} entries__.entry({fname_lit}, xs__.finish());"
                             );
                         }
                         FieldShapeIdx::InlineTuple(items) => {
                             let _ = write!(
                                 o,
-                                "let mut xs__ = ::std::vec::Vec::with_capacity({}); ",
+                                "let mut xs__ = sdk__::convert::PartialArray::new({}); ",
                                 items.len()
                             );
                             for (imi, itarget) in items {
@@ -1659,10 +1662,7 @@ impl<'a> Gen<'a> {
                                     }
                                 }
                             }
-                            let _ = write!(
-                                o,
-                                "entries__.push((sdk__::cbor::Value::text({fname_lit}), sdk__::cbor::Value::Array(xs__)));"
-                            );
+                            let _ = write!(o, "entries__.entry({fname_lit}, xs__.finish());");
                         }
                     }
                     if has_guard.is_some() {
@@ -1673,7 +1673,7 @@ impl<'a> Gen<'a> {
                 }
                 let _ = writeln!(
                     o,
-                    "                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))"
+                    "                    ::core::result::Result::Ok(entries__.finish())"
                 );
             }
         }
@@ -1699,16 +1699,25 @@ impl<'a> Gen<'a> {
         );
 
         // 3. Call handler
-        let pass_req = if sreq { "sdk__::wipe::Sensitive::new(req__)" } else { "req__" };
+        // Confined mode's future owns the request before it is first polled, so it is marked outside.
+        let pass_req = match (sreq, confined) {
+            (true, false) => "sdk__::wipe::Sensitive::new(req__)",
+            _ => "req__",
+        };
         let ref_resp = if sresp { "resp__.expose()" } else { "&resp__" };
         if confined {
+            let mark_req = if sreq {
+                "let req__ = sdk__::wipe::Sensitive::new(req__);\n                "
+            } else {
+                ""
+            };
             let _ = writeln!(o, "                let owner_addr__ = response_owner as usize;");
             for (pi, _) in &out_addrs {
                 let _ = writeln!(o, "                let out_{pi}_addr__ = out_{pi}__ as usize;");
             }
             let _ = writeln!(
                 o,
-                "                let m__ = ::std::rc::Rc::clone(&self.0);\n                \
+                "                {mark_req}let m__ = ::std::rc::Rc::clone(&self.0);\n                \
                  let live__ = inv.clone();\n                \
                  ::std::boxed::Box::pin(async move {{\n                \
                  let resp__ = match M::{fn_name}(m__, inv, {pass_req}).await {{\n                    \

@@ -257,12 +257,12 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_4__: *mut bool = unsafe { *params[4].cast::<*mut bool>() };
                 if out_4__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_coverage_Flag_t = unsafe { *params[0].cast::<*const t__::C::logos_coverage_Flag_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Flag_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("flag"), v__));
-                    let ptr__: *const t__::C::logos_coverage_Level_t = unsafe { *params[1].cast::<*const t__::C::logos_coverage_Level_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Level_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("level"), v__));
-                    let ptr__: *const t__::C::logos_coverage_Sign_t = unsafe { *params[2].cast::<*const t__::C::logos_coverage_Sign_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Sign_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("sign"), v__));
-                    let ptr__: *const t__::C::logos_coverage_Widths_t = unsafe { *params[3].cast::<*const t__::C::logos_coverage_Widths_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Widths_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("widths"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let ptr__: *const t__::C::logos_coverage_Flag_t = unsafe { *params[0].cast::<*const t__::C::logos_coverage_Flag_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Flag_t, ptr__.cast(), 1))? }; entries__.entry("flag", v__);
+                    let ptr__: *const t__::C::logos_coverage_Level_t = unsafe { *params[1].cast::<*const t__::C::logos_coverage_Level_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Level_t, ptr__.cast(), 1))? }; entries__.entry("level", v__);
+                    let ptr__: *const t__::C::logos_coverage_Sign_t = unsafe { *params[2].cast::<*const t__::C::logos_coverage_Sign_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Sign_t, ptr__.cast(), 1))? }; entries__.entry("sign", v__);
+                    let ptr__: *const t__::C::logos_coverage_Widths_t = unsafe { *params[3].cast::<*const t__::C::logos_coverage_Widths_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Widths_t, ptr__.cast(), 1))? }; entries__.entry("widths", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -337,12 +337,12 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_4__: *mut bool = unsafe { *params[4].cast::<*mut bool>() };
                 if out_4__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_coverage_Flag_t = unsafe { *params[0].cast::<*const t__::C::logos_coverage_Flag_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Flag_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("flag"), v__));
-                    let ptr__: *const t__::C::logos_coverage_Level_t = unsafe { *params[1].cast::<*const t__::C::logos_coverage_Level_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Level_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("level"), v__));
-                    let ptr__: *const t__::C::logos_coverage_Sign_t = unsafe { *params[2].cast::<*const t__::C::logos_coverage_Sign_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Sign_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("sign"), v__));
-                    let ptr__: *const t__::C::logos_coverage_Widths_t = unsafe { *params[3].cast::<*const t__::C::logos_coverage_Widths_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Widths_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("widths"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let ptr__: *const t__::C::logos_coverage_Flag_t = unsafe { *params[0].cast::<*const t__::C::logos_coverage_Flag_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Flag_t, ptr__.cast(), 1))? }; entries__.entry("flag", v__);
+                    let ptr__: *const t__::C::logos_coverage_Level_t = unsafe { *params[1].cast::<*const t__::C::logos_coverage_Level_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Level_t, ptr__.cast(), 1))? }; entries__.entry("level", v__);
+                    let ptr__: *const t__::C::logos_coverage_Sign_t = unsafe { *params[2].cast::<*const t__::C::logos_coverage_Sign_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Sign_t, ptr__.cast(), 1))? }; entries__.entry("sign", v__);
+                    let ptr__: *const t__::C::logos_coverage_Widths_t = unsafe { *params[3].cast::<*const t__::C::logos_coverage_Widths_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_coverage_Widths_t, ptr__.cast(), 1))? }; entries__.entry("widths", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -354,10 +354,11 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 };
                 let owner_addr__ = response_owner as usize;
                 let out_4_addr__ = out_4__ as usize;
+                let req__ = sdk__::wipe::Sensitive::new(req__);
                 let m__ = ::std::rc::Rc::clone(&self.0);
                 let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
-                let resp__ = match M::mark(m__, inv, sdk__::wipe::Sensitive::new(req__)).await {
+                let resp__ = match M::mark(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
                     ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),
                 };

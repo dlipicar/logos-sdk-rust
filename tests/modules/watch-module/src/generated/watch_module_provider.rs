@@ -67,13 +67,13 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_7__: *mut u64 = unsafe { *params[7].cast::<*mut u64>() };
                 if out_7__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("channel"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("op"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[2].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("route"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[3].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("slot"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u64 = unsafe { *params[4].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("value"), sdk__::cbor::Value::Uint(val__)));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(5);
+                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.entry("channel", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.entry("op", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[2].cast::<u32>() }; entries__.entry("route", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[3].cast::<u32>() }; entries__.entry("slot", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u64 = unsafe { *params[4].cast::<u64>() }; entries__.entry("value", sdk__::cbor::Value::Uint(val__));
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -159,13 +159,13 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_7__: *mut u64 = unsafe { *params[7].cast::<*mut u64>() };
                 if out_7__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("channel"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("op"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[2].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("route"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[3].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("slot"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u64 = unsafe { *params[4].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("value"), sdk__::cbor::Value::Uint(val__)));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(5);
+                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.entry("channel", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.entry("op", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[2].cast::<u32>() }; entries__.entry("route", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[3].cast::<u32>() }; entries__.entry("slot", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u64 = unsafe { *params[4].cast::<u64>() }; entries__.entry("value", sdk__::cbor::Value::Uint(val__));
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,

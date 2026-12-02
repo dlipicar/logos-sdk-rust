@@ -114,10 +114,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_3__: *mut u64 = unsafe { *params[3].cast::<*mut u64>() };
                 if out_3__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("amount"), sdk__::cbor::Value::Uint(val__)));
-                    let val__: t__::C::logos_tstr_size_1_64_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_64_t>() }; entries__.push((sdk__::cbor::Value::text("key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("amount", sdk__::cbor::Value::Uint(val__));
+                    let val__: t__::C::logos_tstr_size_1_64_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_64_t>() }; entries__.entry("key", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -163,10 +163,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_4__: *mut u64 = unsafe { *params[4].cast::<*mut u64>() };
                 if out_4__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("channel"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("value"), sdk__::cbor::Value::Uint(val__)));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.entry("channel", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.entry("value", sdk__::cbor::Value::Uint(val__));
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -214,9 +214,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_3__: *mut usize = unsafe { *params[3].cast::<*mut usize>() };
                 if out_3__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let bp__: t__::C::logos_bstr_size_1_256_t = unsafe { *params[0].cast::<t__::C::logos_bstr_size_1_256_t>() }; let bl__: usize = unsafe { *params[1].cast::<usize>() }; entries__.push((sdk__::cbor::Value::text("secret"), unsafe { sdk__::arena::in_bytes(bp__, bl__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let bp__: t__::C::logos_bstr_size_1_256_t = unsafe { *params[0].cast::<t__::C::logos_bstr_size_1_256_t>() }; let bl__: usize = unsafe { *params[1].cast::<usize>() }; entries__.entry("secret", unsafe { sdk__::arena::in_bytes(bp__, bl__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -259,11 +259,11 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_5__: *mut u64 = unsafe { *params[5].cast::<*mut u64>() };
                 if out_5__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("channel"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("millis"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u64 = unsafe { *params[2].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("value"), sdk__::cbor::Value::Uint(val__)));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.entry("channel", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.entry("millis", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u64 = unsafe { *params[2].cast::<u64>() }; entries__.entry("value", sdk__::cbor::Value::Uint(val__));
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -366,10 +366,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_3__: *mut u64 = unsafe { *params[3].cast::<*mut u64>() };
                 if out_3__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("amount"), sdk__::cbor::Value::Uint(val__)));
-                    let val__: t__::C::logos_tstr_size_1_64_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_64_t>() }; entries__.push((sdk__::cbor::Value::text("key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("amount", sdk__::cbor::Value::Uint(val__));
+                    let val__: t__::C::logos_tstr_size_1_64_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_64_t>() }; entries__.entry("key", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -423,10 +423,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_4__: *mut u64 = unsafe { *params[4].cast::<*mut u64>() };
                 if out_4__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("channel"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("value"), sdk__::cbor::Value::Uint(val__)));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.entry("channel", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.entry("value", sdk__::cbor::Value::Uint(val__));
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -483,9 +483,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_3__: *mut usize = unsafe { *params[3].cast::<*mut usize>() };
                 if out_3__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let bp__: t__::C::logos_bstr_size_1_256_t = unsafe { *params[0].cast::<t__::C::logos_bstr_size_1_256_t>() }; let bl__: usize = unsafe { *params[1].cast::<usize>() }; entries__.push((sdk__::cbor::Value::text("secret"), unsafe { sdk__::arena::in_bytes(bp__, bl__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let bp__: t__::C::logos_bstr_size_1_256_t = unsafe { *params[0].cast::<t__::C::logos_bstr_size_1_256_t>() }; let bl__: usize = unsafe { *params[1].cast::<usize>() }; entries__.entry("secret", unsafe { sdk__::arena::in_bytes(bp__, bl__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -498,10 +498,11 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let owner_addr__ = response_owner as usize;
                 let out_2_addr__ = out_2__ as usize;
                 let out_3_addr__ = out_3__ as usize;
+                let req__ = sdk__::wipe::Sensitive::new(req__);
                 let m__ = ::std::rc::Rc::clone(&self.0);
                 let live__ = inv.clone();
                 ::std::boxed::Box::pin(async move {
-                let resp__ = match M::seal(m__, inv, sdk__::wipe::Sensitive::new(req__)).await {
+                let resp__ = match M::seal(m__, inv, req__).await {
                     ::core::result::Result::Ok(v__) => v__,
                     ::core::result::Result::Err(f__) => return sdk__::diag::failure_result(&f__),
                 };
@@ -536,11 +537,11 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_5__: *mut u64 = unsafe { *params[5].cast::<*mut u64>() };
                 if out_5__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("channel"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.push((sdk__::cbor::Value::text("millis"), sdk__::cbor::Value::Uint(u64::from(val__))));
-                    let val__: u64 = unsafe { *params[2].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("value"), sdk__::cbor::Value::Uint(val__)));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let val__: u32 = unsafe { *params[0].cast::<u32>() }; entries__.entry("channel", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u32 = unsafe { *params[1].cast::<u32>() }; entries__.entry("millis", sdk__::cbor::Value::Uint(u64::from(val__)));
+                    let val__: u64 = unsafe { *params[2].cast::<u64>() }; entries__.entry("value", sdk__::cbor::Value::Uint(val__));
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,

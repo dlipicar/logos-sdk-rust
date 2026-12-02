@@ -2629,10 +2629,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Apply_configuration_response_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Apply_configuration_response_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_state_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_state_revision", sdk__::cbor::Value::Uint(val__));
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2669,10 +2669,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_4__: *mut t__::C::logos_logos_NS_runtime_control_Route_state_t = unsafe { *params[4].cast::<*mut t__::C::logos_logos_NS_runtime_control_Route_state_t>() };
                 if out_4__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.push((sdk__::cbor::Value::text("reason"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.push((sdk__::cbor::Value::text("route"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.entry("reason", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.entry("route", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2714,10 +2714,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Create_module_response_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Create_module_response_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[0].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.push((sdk__::cbor::Value::text("request_key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[0].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.entry("request_key", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2756,9 +2756,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_3__: *mut usize = unsafe { *params[3].cast::<*mut usize>() };
                 if out_3__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2809,13 +2809,13 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_10__: *mut usize = unsafe { *params[10].cast::<*mut usize>() };
                 if out_10__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Route_access_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Route_access_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Route_access_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("access"), v__));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_requirement_cardinality_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("cardinality"), v__));
-                    let ptr__: *const sdk__::abi::c::logos_schema_commitment_t = unsafe { *params[2].cast::<*const sdk__::abi::c::logos_schema_commitment_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(sdk__::convert::c_in_logos_schema_commitment_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("contract"), v__));
-                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[5].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.push((sdk__::cbor::Value::text("request_key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(5);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Route_access_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Route_access_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Route_access_t, ptr__.cast(), 1))? }; entries__.entry("access", v__);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_requirement_cardinality_t, ptr__.cast(), 1))? }; entries__.entry("cardinality", v__);
+                    let ptr__: *const sdk__::abi::c::logos_schema_commitment_t = unsafe { *params[2].cast::<*const sdk__::abi::c::logos_schema_commitment_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(sdk__::convert::c_in_logos_schema_commitment_t, ptr__.cast(), 1))? }; entries__.entry("contract", v__);
+                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[5].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.entry("request_key", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2865,9 +2865,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2913,9 +2913,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_3__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[3].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_3__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -2963,9 +2963,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3056,9 +3056,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_8__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[8].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_8__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3120,9 +3120,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3186,11 +3186,11 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_16__: *mut t__::C::logos_logos_NS_runtime_control_State_t = unsafe { *params[16].cast::<*mut t__::C::logos_logos_NS_runtime_control_State_t>() };
                 if out_16__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3301,12 +3301,12 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_11__: *mut t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[11].cast::<*mut t__::C::logos_logos_NS_runtime_control_Cursor_t>() };
                 if out_11__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[5].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[7].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[5].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[7].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? }); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3356,12 +3356,12 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_11__: *mut t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[11].cast::<*mut t__::C::logos_logos_NS_runtime_control_Cursor_t>() };
                 if out_11__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t = unsafe { *params[5].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("listener"), v__)); }
-                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t = unsafe { *params[5].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_address_t, ptr__.cast(), 1))? }; entries__.entry("listener", v__); }
+                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3411,10 +3411,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_7__: *mut t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[7].cast::<*mut t__::C::logos_logos_NS_runtime_control_Cursor_t>() };
                 if out_7__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3464,12 +3464,12 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_11__: *mut usize = unsafe { *params[11].cast::<*mut usize>() };
                 if out_11__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[5].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[5].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3513,11 +3513,11 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_3__: *mut t__::C::logos_logos_NS_runtime_control_Recover_module_response_t = unsafe { *params[3].cast::<*mut t__::C::logos_logos_NS_runtime_control_Recover_module_response_t>() };
                 if out_3__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__));
+                    let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? });
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3552,10 +3552,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Route_record_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Route_record_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[0].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.push((sdk__::cbor::Value::text("request_key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.push((sdk__::cbor::Value::text("route"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[0].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.entry("request_key", unsafe { sdk__::arena::in_text(val__)? });
+                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.entry("route", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3591,9 +3591,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
             }
             19 => {
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.push((sdk__::cbor::Value::text("reason"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.entry("reason", unsafe { sdk__::arena::in_text(val__)? }); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3627,10 +3627,10 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Retire_module_response_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Retire_module_response_t>() };
                 if out_2__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__));
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3665,9 +3665,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_1__: *mut t__::C::logos_logos_NS_runtime_control_Provider_export_record_t = unsafe { *params[1].cast::<*mut t__::C::logos_logos_NS_runtime_control_Provider_export_record_t>() };
                 if out_1__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_export_record_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("export"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_export_record_t, ptr__.cast(), 1))? }; entries__.entry("export", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3705,9 +3705,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_1__: *mut t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t = unsafe { *params[1].cast::<*mut t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t>() };
                 if out_1__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_record_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("listener"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_record_t, ptr__.cast(), 1))? }; entries__.entry("listener", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3777,12 +3777,12 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_7__: *mut t__::C::logos_logos_NS_runtime_control_Start_module_response_t = unsafe { *params[7].cast::<*mut t__::C::logos_logos_NS_runtime_control_Start_module_response_t>() };
                 if out_7__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__))); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__)); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3817,12 +3817,12 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_7__: *mut t__::C::logos_logos_NS_runtime_control_Stop_module_response_t = unsafe { *params[7].cast::<*mut t__::C::logos_logos_NS_runtime_control_Stop_module_response_t>() };
                 if out_7__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__))); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__)); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -3894,11 +3894,11 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
                 let out_4__: *mut t__::C::logos_logos_NS_runtime_control_Update_permission_settings_response_t = unsafe { *params[4].cast::<*mut t__::C::logos_logos_NS_runtime_control_Update_permission_settings_response_t>() };
                 if out_4__.is_null() { return sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter"); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let lp__: *const t__::C::logos_logos_NS_runtime_control_Permission_setting_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Permission_setting_t>() }; let lc__: usize = unsafe { *params[2].cast::<usize>() }; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = ::std::vec::Vec::with_capacity(n__); for i__ in 0..n__ { let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Permission_setting_t, lp__.add(i__).cast(), 2))? }; xs__.push(v__); } entries__.push((sdk__::cbor::Value::text("permissions"), sdk__::cbor::Value::Array(xs__)));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[3].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_revision", sdk__::cbor::Value::Uint(val__));
+                    let lp__: *const t__::C::logos_logos_NS_runtime_control_Permission_setting_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Permission_setting_t>() }; let lc__: usize = unsafe { *params[2].cast::<usize>() }; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = sdk__::convert::PartialArray::new(n__); for i__ in 0..n__ { let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Permission_setting_t, lp__.add(i__).cast(), 2))? }; xs__.push(v__); } entries__.entry("permissions", xs__.finish());
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[3].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4131,10 +4131,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Apply_configuration_response_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Apply_configuration_response_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_state_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_state_revision", sdk__::cbor::Value::Uint(val__));
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4178,10 +4178,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_4__: *mut t__::C::logos_logos_NS_runtime_control_Route_state_t = unsafe { *params[4].cast::<*mut t__::C::logos_logos_NS_runtime_control_Route_state_t>() };
                 if out_4__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.push((sdk__::cbor::Value::text("reason"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.push((sdk__::cbor::Value::text("route"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.entry("reason", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.entry("route", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4231,10 +4231,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Create_module_response_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Create_module_response_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[0].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.push((sdk__::cbor::Value::text("request_key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[0].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[1].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.entry("request_key", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4280,9 +4280,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_3__: *mut usize = unsafe { *params[3].cast::<*mut usize>() };
                 if out_3__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4342,13 +4342,13 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_10__: *mut usize = unsafe { *params[10].cast::<*mut usize>() };
                 if out_10__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Route_access_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Route_access_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Route_access_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("access"), v__));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_requirement_cardinality_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("cardinality"), v__));
-                    let ptr__: *const sdk__::abi::c::logos_schema_commitment_t = unsafe { *params[2].cast::<*const sdk__::abi::c::logos_schema_commitment_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(sdk__::convert::c_in_logos_schema_commitment_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("contract"), v__));
-                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[5].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.push((sdk__::cbor::Value::text("request_key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(5);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Route_access_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Route_access_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Route_access_t, ptr__.cast(), 1))? }; entries__.entry("access", v__);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_requirement_cardinality_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_requirement_cardinality_t, ptr__.cast(), 1))? }; entries__.entry("cardinality", v__);
+                    let ptr__: *const sdk__::abi::c::logos_schema_commitment_t = unsafe { *params[2].cast::<*const sdk__::abi::c::logos_schema_commitment_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(sdk__::convert::c_in_logos_schema_commitment_t, ptr__.cast(), 1))? }; entries__.entry("contract", v__);
+                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[5].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.entry("request_key", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4409,9 +4409,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4465,9 +4465,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_3__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[3].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_3__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4524,9 +4524,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4632,9 +4632,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_8__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[8].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_8__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4710,9 +4710,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_Module_instance_address_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4784,11 +4784,11 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_16__: *mut t__::C::logos_logos_NS_runtime_control_State_t = unsafe { *params[16].cast::<*mut t__::C::logos_logos_NS_runtime_control_State_t>() };
                 if out_16__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let pres__ = unsafe { *params[3].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[4].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4924,12 +4924,12 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_11__: *mut t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[11].cast::<*mut t__::C::logos_logos_NS_runtime_control_Cursor_t>() };
                 if out_11__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[5].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[7].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[5].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[7].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? }); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -4989,12 +4989,12 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_11__: *mut t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[11].cast::<*mut t__::C::logos_logos_NS_runtime_control_Cursor_t>() };
                 if out_11__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t = unsafe { *params[5].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("listener"), v__)); }
-                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t = unsafe { *params[5].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_address_t, ptr__.cast(), 1))? }; entries__.entry("listener", v__); }
+                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5054,10 +5054,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_7__: *mut t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[7].cast::<*mut t__::C::logos_logos_NS_runtime_control_Cursor_t>() };
                 if out_7__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5117,12 +5117,12 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_11__: *mut usize = unsafe { *params[11].cast::<*mut usize>() };
                 if out_11__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.push((sdk__::cbor::Value::text("cursor"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.push((sdk__::cbor::Value::text("limit"), sdk__::cbor::Value::Uint(u64::from(val__)))); }
-                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[5].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Cursor_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Cursor_t>() }; entries__.entry("cursor", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: u16 = unsafe { *params[3].cast::<u16>() }; entries__.entry("limit", sdk__::cbor::Value::Uint(u64::from(val__))); }
+                    let pres__ = unsafe { *params[4].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[5].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let pres__ = unsafe { *params[6].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[7].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5176,11 +5176,11 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_3__: *mut t__::C::logos_logos_NS_runtime_control_Recover_module_response_t = unsafe { *params[3].cast::<*mut t__::C::logos_logos_NS_runtime_control_Recover_module_response_t>() };
                 if out_3__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__));
+                    let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? });
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[2].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5222,10 +5222,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Route_record_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Route_record_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[0].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.push((sdk__::cbor::Value::text("request_key"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.push((sdk__::cbor::Value::text("route"), unsafe { sdk__::arena::in_text(val__)? }));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: t__::C::logos_tstr_size_1_128_t = unsafe { *params[0].cast::<t__::C::logos_tstr_size_1_128_t>() }; entries__.entry("request_key", unsafe { sdk__::arena::in_text(val__)? });
+                    let val__: t__::C::logos_logos_NS_runtime_Route_id_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_Route_id_t>() }; entries__.entry("route", unsafe { sdk__::arena::in_text(val__)? });
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5268,9 +5268,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
             }
             19 => {
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.push((sdk__::cbor::Value::text("reason"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_control_Reason_t = unsafe { *params[1].cast::<t__::C::logos_logos_NS_runtime_control_Reason_t>() }; entries__.entry("reason", unsafe { sdk__::arena::in_text(val__)? }); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5310,10 +5310,10 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_2__: *mut t__::C::logos_logos_NS_runtime_control_Retire_module_response_t = unsafe { *params[2].cast::<*mut t__::C::logos_logos_NS_runtime_control_Retire_module_response_t>() };
                 if out_2__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(2);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__));
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5355,9 +5355,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_1__: *mut t__::C::logos_logos_NS_runtime_control_Provider_export_record_t = unsafe { *params[1].cast::<*mut t__::C::logos_logos_NS_runtime_control_Provider_export_record_t>() };
                 if out_1__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_export_record_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("export"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Provider_export_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Provider_export_record_t, ptr__.cast(), 1))? }; entries__.entry("export", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5402,9 +5402,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_1__: *mut t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t = unsafe { *params[1].cast::<*mut t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t>() };
                 if out_1__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_record_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("listener"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t = unsafe { *params[0].cast::<*const t__::C::logos_logos_NS_runtime_control_Remote_listener_record_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Remote_listener_record_t, ptr__.cast(), 1))? }; entries__.entry("listener", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5487,12 +5487,12 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_7__: *mut t__::C::logos_logos_NS_runtime_control_Start_module_response_t = unsafe { *params[7].cast::<*mut t__::C::logos_logos_NS_runtime_control_Start_module_response_t>() };
                 if out_7__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__))); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__)); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5534,12 +5534,12 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_7__: *mut t__::C::logos_logos_NS_runtime_control_Stop_module_response_t = unsafe { *params[7].cast::<*mut t__::C::logos_logos_NS_runtime_control_Stop_module_response_t>() };
                 if out_7__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_execution_revision"), sdk__::cbor::Value::Uint(val__))); }
-                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.push((sdk__::cbor::Value::text("instance"), unsafe { sdk__::arena::in_text(val__)? })); }
-                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.push((sdk__::cbor::Value::text("module"), unsafe { sdk__::arena::in_text(val__)? }));
-                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("provider"), v__)); }
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(4);
+                    let pres__ = unsafe { *params[0].cast::<bool>() }; if pres__ { let val__: u64 = unsafe { *params[1].cast::<u64>() }; entries__.entry("expected_execution_revision", sdk__::cbor::Value::Uint(val__)); }
+                    let pres__ = unsafe { *params[2].cast::<bool>() }; if pres__ { let val__: t__::C::logos_logos_NS_runtime_Module_instance_id_t = unsafe { *params[3].cast::<t__::C::logos_logos_NS_runtime_Module_instance_id_t>() }; entries__.entry("instance", unsafe { sdk__::arena::in_text(val__)? }); }
+                    let val__: t__::C::logos_logos_NS_runtime_Module_name_t = unsafe { *params[4].cast::<t__::C::logos_logos_NS_runtime_Module_name_t>() }; entries__.entry("module", unsafe { sdk__::arena::in_text(val__)? });
+                    let pres__ = unsafe { *params[5].cast::<bool>() }; if pres__ { let ptr__: *const t__::C::logos_logos_NS_runtime_Module_provider_address_t = unsafe { *params[6].cast::<*const t__::C::logos_logos_NS_runtime_Module_provider_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_provider_address_t, ptr__.cast(), 1))? }; entries__.entry("provider", v__); }
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -5625,11 +5625,11 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
                 let out_4__: *mut t__::C::logos_logos_NS_runtime_control_Update_permission_settings_response_t = unsafe { *params[4].cast::<*mut t__::C::logos_logos_NS_runtime_control_Update_permission_settings_response_t>() };
                 if out_4__.is_null() { return ::std::boxed::Box::pin(async { sdk__::diag::fail(sdk__::failure::ErrorCode::Module, "null output parameter") }); }
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.push((sdk__::cbor::Value::text("expected_revision"), sdk__::cbor::Value::Uint(val__)));
-                    let lp__: *const t__::C::logos_logos_NS_runtime_control_Permission_setting_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Permission_setting_t>() }; let lc__: usize = unsafe { *params[2].cast::<usize>() }; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = ::std::vec::Vec::with_capacity(n__); for i__ in 0..n__ { let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Permission_setting_t, lp__.add(i__).cast(), 2))? }; xs__.push(v__); } entries__.push((sdk__::cbor::Value::text("permissions"), sdk__::cbor::Value::Array(xs__)));
-                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[3].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("target"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(3);
+                    let val__: u64 = unsafe { *params[0].cast::<u64>() }; entries__.entry("expected_revision", sdk__::cbor::Value::Uint(val__));
+                    let lp__: *const t__::C::logos_logos_NS_runtime_control_Permission_setting_t = unsafe { *params[1].cast::<*const t__::C::logos_logos_NS_runtime_control_Permission_setting_t>() }; let lc__: usize = unsafe { *params[2].cast::<usize>() }; let n__ = sdk__::arena::counted(lp__, lc__)?; let mut xs__ = sdk__::convert::PartialArray::new(n__); for i__ in 0..n__ { let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_control_Permission_setting_t, lp__.add(i__).cast(), 2))? }; xs__.push(v__); } entries__.entry("permissions", xs__.finish());
+                    let ptr__: *const t__::C::logos_logos_NS_runtime_Module_instance_address_t = unsafe { *params[3].cast::<*const t__::C::logos_logos_NS_runtime_Module_instance_address_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_logos_NS_runtime_Module_instance_address_t, ptr__.cast(), 1))? }; entries__.entry("target", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,

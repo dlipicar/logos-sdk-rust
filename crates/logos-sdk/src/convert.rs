@@ -118,6 +118,65 @@ pub unsafe fn run_in(root: InFrame) -> Result<Value, String> {
     }
 }
 
+/// A list that a converter reads from C, with nothing else to hold its items yet. An error on the way
+/// drops it, and it wipes them then [SPEC INTERFACE §1.4.1] [G276].
+#[derive(Debug)]
+pub struct PartialArray(Vec<Value>);
+
+impl PartialArray {
+    /// An empty one, for `n` items.
+    pub fn new(n: usize) -> Self {
+        PartialArray(Vec::with_capacity(n))
+    }
+
+    /// Adds the next item.
+    pub fn push(&mut self, v: Value) {
+        self.0.push(v);
+    }
+
+    /// The whole list.
+    pub fn finish(mut self) -> Value {
+        Value::Array(std::mem::take(&mut self.0))
+    }
+}
+
+impl Drop for PartialArray {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            Value::Array(std::mem::take(&mut self.0)).wipe();
+        }
+    }
+}
+
+/// A typed call's request as its members are read from C, as [`PartialArray`] is for a list.
+#[derive(Debug)]
+pub struct PartialMap(Vec<(Value, Value)>);
+
+impl PartialMap {
+    /// An empty one, for `n` members.
+    pub fn new(n: usize) -> Self {
+        PartialMap(Vec::with_capacity(n))
+    }
+
+    /// Adds the next member.
+    pub fn entry(&mut self, name: &str, v: Value) {
+        self.0.push((Value::text(name), v));
+    }
+
+    /// The whole request.
+    pub fn finish(mut self) -> Value {
+        Value::Map(std::mem::take(&mut self.0))
+    }
+}
+
+impl Drop for PartialMap {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            Value::Map(std::mem::take(&mut self.0)).wipe();
+        }
+    }
+}
+
 // Iterative output (Value -> C) driver ---------------------------------------------------------
 
 /// One step of an iterative [`Value`] → C converter.
@@ -295,18 +354,16 @@ pub unsafe fn c_in_logos_schema_commitment_t(
     depth_check(f.depth)?;
     // SAFETY: per contract.
     let s = unsafe { &*f.src.cast::<LogosSchemaCommitment>() };
-    // SAFETY: text pointers are checked for null by `in_text`.
-    let cm = unsafe { arena::in_text(s.commitment_model)? };
-    // SAFETY: as above.
-    let hp = unsafe { arena::in_text(s.hash_profile)? };
-    // SAFETY: as above.
-    let hs = unsafe { arena::in_text(s.hash_suite)? };
-    Ok(InAction::Done(Value::Map(vec![
-        (Value::text("commitment_model"), cm),
-        (Value::text("hash_profile"), hp),
-        (Value::text("hash_suite"), hs),
-        (Value::text("schema_root"), Value::Bytes(s.schema_root.to_vec())),
-    ])))
+    for (name, p) in [
+        ("commitment_model", s.commitment_model),
+        ("hash_profile", s.hash_profile),
+        ("hash_suite", s.hash_suite),
+    ] {
+        // SAFETY: text pointers are checked for null by `in_text`.
+        f.entries.push((Value::text(name), unsafe { arena::in_text(p)? }));
+    }
+    f.entries.push((Value::text("schema_root"), Value::Bytes(s.schema_root.to_vec())));
+    Ok(InAction::Done(Value::Map(std::mem::take(&mut f.entries))))
 }
 
 /// [`Value`] → `logos_schema_commitment_t`.

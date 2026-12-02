@@ -92,9 +92,9 @@ impl<M: Provider> sdk__::provider::SharedRuntime for Runtime<M> {
         match method {
             0 => {
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_sensor_NS_control_Settings_t = unsafe { *params[0].cast::<*const t__::C::logos_sensor_NS_control_Settings_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_sensor_NS_control_Settings_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("settings"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_sensor_NS_control_Settings_t = unsafe { *params[0].cast::<*const t__::C::logos_sensor_NS_control_Settings_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_sensor_NS_control_Settings_t, ptr__.cast(), 1))? }; entries__.entry("settings", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
@@ -206,9 +206,9 @@ impl<M: ConfinedProvider> sdk__::async_provider::ConfinedRuntime for ConfinedRun
         match method {
             0 => {
                 let req_res__: ::core::result::Result<sdk__::cbor::Value, ::std::string::String> = (|| -> ::core::result::Result<sdk__::cbor::Value, ::std::string::String> {
-                    let mut entries__ = ::std::vec::Vec::new();
-                    let ptr__: *const t__::C::logos_sensor_NS_control_Settings_t = unsafe { *params[0].cast::<*const t__::C::logos_sensor_NS_control_Settings_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_sensor_NS_control_Settings_t, ptr__.cast(), 1))? }; entries__.push((sdk__::cbor::Value::text("settings"), v__));
-                    ::core::result::Result::Ok(sdk__::cbor::Value::Map(entries__))
+                    let mut entries__ = sdk__::convert::PartialMap::new(1);
+                    let ptr__: *const t__::C::logos_sensor_NS_control_Settings_t = unsafe { *params[0].cast::<*const t__::C::logos_sensor_NS_control_Settings_t>() }; let ptr__ = sdk__::arena::present(ptr__)?; let v__ = unsafe { sdk__::convert::run_in(sdk__::convert::InFrame::new(c_in_logos_sensor_NS_control_Settings_t, ptr__.cast(), 1))? }; entries__.entry("settings", v__);
+                    ::core::result::Result::Ok(entries__.finish())
                 })();
                 let mut req_val__ = match req_res__ {
                     ::core::result::Result::Ok(v__) => v__,
