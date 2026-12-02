@@ -781,6 +781,9 @@ impl std::fmt::Debug for ConfinedServices {
 struct ConfinedShared {
     module_name: String,
     runtime_control: usize,
+    /// Whether the binding is still the module's. Held while a failure is reported on it, and
+    /// cleared by destroy, which a detached lane's job may outlive.
+    binding_open: Mutex<bool>,
     invocation_access_state: usize,
     invocation_access_current:
         Option<unsafe extern "C" fn(state: *mut c_void) -> *const LogosInvocationContext>,
@@ -888,13 +891,27 @@ impl ConfinedServices {
 }
 
 impl ConfinedShared {
+    /// The end of the module's use of its Runtime Control binding. A detached lane's job may still
+    /// fail the instance: its report is waited for, and no other begins.
+    fn close_binding(&self) {
+        *self.binding_open.lock().unwrap_or_else(|p| p.into_inner()) = false;
+        self.service.shutdown_and_join();
+        self.releases.sweep();
+    }
+
     /// The instance's first failure, wherever it was caught [G611, G612]: queued lane jobs and
     /// suspended handlers are dropped, which answers their calls MODULE_ERROR, and the failure is
     /// reported once.
     fn instance_failed(&self, reason: &str) {
         self.lanes.drain_all_on_failure();
         self.executor.poster().instance_failed();
-        // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns.
+        let open = self.binding_open.lock().unwrap_or_else(|p| p.into_inner());
+        if !*open {
+            panic::log_line(&format!("{}: {reason}, after destroy", self.module_name));
+            return;
+        }
+        // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns, and destroy takes
+        // `binding_open` before it does.
         unsafe {
             report::submit_report_failure(
                 &self.module_name,
@@ -1363,6 +1380,7 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         let shared = Arc::new(ConfinedShared {
             module_name: mod_name,
             runtime_control: inp.runtime_control as usize,
+            binding_open: Mutex::new(true),
             invocation_access_state: inp.invocation_access.state as usize,
             invocation_access_current: inp.invocation_access.current,
             fail_state,
@@ -1400,16 +1418,14 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 shared.lanes.close_and_join_all();
                 shared.publisher.drain_and_join();
                 shared.executor.shutdown_and_join();
-                shared.service.shutdown_and_join();
-                shared.releases.sweep();
+                shared.close_binding();
                 return diag::failure_result(&f);
             }
             None => {
                 shared.lanes.close_and_join_all();
                 shared.publisher.drain_and_join();
                 shared.executor.shutdown_and_join();
-                shared.service.shutdown_and_join();
-                shared.releases.sweep();
+                shared.close_binding();
                 return diag::fail(ErrorCode::Module, "module thread exited during init");
             }
         };
@@ -1474,8 +1490,7 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 });
             }
         });
-        inst.shared.service.shutdown_and_join();
-        inst.shared.releases.sweep();
+        inst.shared.close_binding();
     }
 
     unsafe fn apply_configuration(

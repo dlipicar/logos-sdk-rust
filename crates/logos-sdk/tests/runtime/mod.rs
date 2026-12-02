@@ -37,6 +37,10 @@ pub struct Runtime {
     /// Uses of the context that began or went on after that.
     pub late_context_uses: AtomicUsize,
     pub reports: AtomicUsize,
+    /// `_MODULE_destroy` returned: the binding is no longer the module's.
+    pub destroyed: AtomicBool,
+    /// Calls prepared on the binding after that.
+    pub late_calls: AtomicUsize,
     /// Handlers that reached a wait.
     pub waiting: AtomicUsize,
     /// What a lane job waits for.
@@ -59,6 +63,8 @@ impl Runtime {
             context_ended: AtomicBool::new(false),
             late_context_uses: AtomicUsize::new(0),
             reports: AtomicUsize::new(0),
+            destroyed: AtomicBool::new(false),
+            late_calls: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             gate: (Mutex::new(false), Condvar::new()),
         }));
@@ -139,6 +145,9 @@ unsafe extern "C" fn rc_prepare(
         let rt = &*(*rc).state.cast::<Runtime>();
         assert_eq!(CStr::from_ptr(method), c"report_failure");
         rt.reports.fetch_add(1, Ordering::SeqCst);
+        if rt.destroyed.load(Ordering::SeqCst) {
+            rt.late_calls.fetch_add(1, Ordering::SeqCst);
+        }
         let state = Box::into_raw(Box::new(PreparedCall { callbacks: callbacks.read() }));
         out_call.write(LogosAsyncCall { vtable: &CALL_VTABLE, state: state.cast() });
     }
@@ -367,6 +376,7 @@ impl<H: Hooks> Drop for Instance<H> {
         }
         // SAFETY: the last user of the instance is gone, and destroy runs once.
         unsafe { H::destroy(self.binding, self.ctx) };
+        self.runtime.destroyed.store(true, Ordering::SeqCst);
     }
 }
 

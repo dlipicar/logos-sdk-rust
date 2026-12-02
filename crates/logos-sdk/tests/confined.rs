@@ -80,6 +80,8 @@ struct Probe {
     runtime: &'static Runtime,
     services: ConfinedServices,
     lane: Arc<LanePool>,
+    /// A lane whose jobs outlive the instance.
+    detached: Arc<LanePool>,
 }
 
 impl Probe {
@@ -128,6 +130,28 @@ impl Probe {
                 })
                 .await
             }
+            "detached_panic" => {
+                let services = self.services.clone();
+                self.detached
+                    .submit(
+                        self.detached.alloc_job_id(),
+                        "detached_panic",
+                        &|| false,
+                        None,
+                        Box::new(move || {
+                            rt.waiting.fetch_add(1, Ordering::SeqCst);
+                            rt.wait_gate();
+                            panic!("a probe's panic")
+                        }),
+                        // Runs once the panic was dealt with.
+                        Box::new(move |_| {
+                            assert!(services.fail_state().is_failed());
+                            rt.waiting.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    )
+                    .unwrap();
+                Ok(vec![0xA0])
+            }
             other => Err(Failure::module(format!("no probe named {other}"))),
         }
     }
@@ -148,7 +172,12 @@ impl ConfinedRuntime for Probe {
             on_full: FullQueuePolicy::Wait,
             on_destroy: DestroyPolicy::Join,
         });
-        Ok(Probe { runtime, services: init.services, lane })
+        let detached = init.services.add_lane(LaneConfig {
+            name: "detached".into(),
+            on_destroy: DestroyPolicy::Detach,
+            ..LaneConfig::default()
+        });
+        Ok(Probe { runtime, services: init.services, lane, detached })
     }
 
     fn destroy(&self) {
@@ -290,4 +319,18 @@ fn a_deferred_context_is_released_after_its_last_use() {
     inst.runtime.open_gate();
     inst.runtime.wait_for_waiting(2);
     assert!(deferred.released.load(Ordering::SeqCst), "never released");
+}
+
+/// [SPEC INTERFACE §2.8] A detached lane's job that panics after destroy has no binding to report
+/// its failure on.
+#[test]
+fn a_detached_job_reports_nothing_after_destroy() {
+    let inst = ProbeInstance::new(&BINDING);
+    let runtime = inst.runtime;
+    assert_eq!(inst.dispatch("detached_panic").0, ErrorCode::Ok);
+    runtime.wait_for_waiting(1);
+    drop(inst);
+    runtime.open_gate();
+    runtime.wait_for_waiting(2);
+    assert_eq!(runtime.late_calls.load(Ordering::SeqCst), 0);
 }
