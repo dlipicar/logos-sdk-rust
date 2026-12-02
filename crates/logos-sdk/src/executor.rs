@@ -52,6 +52,8 @@ enum ExecMsg {
     Author(Box<dyn FnOnce() + Send + 'static>),
     Internal(Box<dyn FnOnce() + Send + 'static>),
     WakeTask(u64),
+    /// The instance failed: its suspended tasks are dropped, since none is polled again.
+    Failed,
     Shutdown(Option<Box<dyn FnOnce() + Send + 'static>>),
 }
 
@@ -225,6 +227,19 @@ impl Poster {
         true
     }
 
+    /// Has the module thread drop its tasks: the instance has failed, and what each of them owes
+    /// is answered by its drop [G612].
+    pub(crate) fn instance_failed(&self) {
+        let mut g = match self.state.queue.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if !g.closed {
+            g.msgs.push_back(ExecMsg::Failed);
+            self.state.cv.notify_one();
+        }
+    }
+
     /// Number of author posts refused after the post gate closed (G440).
     pub fn posts_refused(&self) -> u64 {
         self.state.posts_refused.load(Ordering::SeqCst)
@@ -299,16 +314,17 @@ impl ConfinedExecutor {
         self.state.posts_refused.load(Ordering::SeqCst)
     }
 
-    /// Runs `f` synchronously on the module thread and returns its result. If the caller is
-    /// already on the module thread, runs inline (stepSDK-plan §3.3).
+    /// Runs `f` synchronously on the module thread and returns its result, or `None` when the
+    /// thread has shut down or `f` panicked. If the caller is already on the module thread, runs
+    /// inline (stepSDK-plan §3.3).
     pub fn run_sync<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
         if self.is_current_thread() {
-            return Some(f());
+            return panic::catch(f).ok();
         }
-        let slot = Arc::new((Mutex::new(None::<R>), Condvar::new()));
+        let slot = Arc::new((Mutex::new(None::<Option<R>>), Condvar::new()));
         let slot_tx = Arc::clone(&slot);
         let posted = self.poster().post_internal(move || {
-            let val = f();
+            let val = panic::catch(f).ok();
             let (lock, cv) = &*slot_tx;
             let mut g = match lock.lock() {
                 Ok(g) => g,
@@ -331,7 +347,7 @@ impl ConfinedExecutor {
                 Err(p) => p.into_inner(),
             };
         }
-        g.take()
+        g.take().flatten()
     }
 
     /// Closes the post gate, drops remaining tasks and pending closures, and joins the module
@@ -416,10 +432,13 @@ fn executor_thread(state: Arc<ExecutorState>) {
                 let _ = panic::catch(f);
             }
             ExecMsg::WakeTask(id) => {
-                if !state.fail_state.is_failed() {
+                if state.fail_state.is_failed() {
+                    drop_all_local_tasks();
+                } else {
                     poll_local_task(id);
                 }
             }
+            ExecMsg::Failed => drop_all_local_tasks(),
             ExecMsg::Shutdown(on_final) => {
                 final_drop = on_final;
                 let leftover: Vec<ExecMsg> = {
@@ -440,7 +459,7 @@ fn executor_thread(state: Arc<ExecutorState>) {
                         ExecMsg::Shutdown(Some(f)) if final_drop.is_none() => {
                             final_drop = Some(f);
                         }
-                        ExecMsg::WakeTask(_) | ExecMsg::Shutdown(_) => {}
+                        ExecMsg::WakeTask(_) | ExecMsg::Failed | ExecMsg::Shutdown(_) => {}
                     }
                 }
                 break;
@@ -775,6 +794,23 @@ mod tests {
         exec.shutdown_and_join();
         assert!(!poster.post(|| {}));
         assert_eq!(poster.posts_refused(), 1);
+    }
+
+    /// A waiter of a closure that panics is answered, on the module thread and off it.
+    #[test]
+    fn run_sync_survives_a_panic() {
+        let exec = Arc::new(ConfinedExecutor::start("sync", Arc::new(FailState::new())).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = Arc::clone(&exec);
+        std::thread::spawn(move || {
+            let inner = Arc::clone(&e);
+            let outside = e.run_sync(|| -> u8 { panic!("a probe's panic") });
+            let inside = e.run_sync(move || inner.run_sync(|| -> u8 { panic!("a probe's panic") }));
+            tx.send((outside, inside)).unwrap();
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(got, Ok((None, Some(None))), "a run_sync hung");
+        exec.shutdown_and_join();
     }
 
     #[test]

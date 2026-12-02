@@ -72,18 +72,38 @@ pub fn panic_message(method: &str) -> String {
 /// The message a failed instance answers every later call with.
 pub const FAILED_MESSAGE: &str = "the module instance has failed";
 
+/// What an instance does at its first failure, given the reason.
+pub type FirstFailureHook = Box<dyn Fn(&str) + Send + Sync>;
+
 /// Whether an instance has failed, and why: set once by the first caught panic and never cleared
 /// (the owner's Q4 (a)). Shared by every thread that enters the instance.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FailState {
     failed: AtomicBool,
     reason: OnceLock<String>,
+    on_first: OnceLock<FirstFailureHook>,
+}
+
+impl std::fmt::Debug for FailState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FailState").field("reason", &self.reason).finish()
+    }
 }
 
 impl FailState {
     /// A state that has not failed.
     pub const fn new() -> Self {
-        FailState { failed: AtomicBool::new(false), reason: OnceLock::new() }
+        FailState {
+            failed: AtomicBool::new(false),
+            reason: OnceLock::new(),
+            on_first: OnceLock::new(),
+        }
+    }
+
+    /// Sets what runs at the first failure, on the thread that failed the instance and before
+    /// [`fail`](FailState::fail) returns there. Set at most once; a later hook is dropped.
+    pub fn on_first_failure(&self, hook: FirstFailureHook) {
+        let _ = self.on_first.set(hook);
     }
 
     /// Whether the instance has failed.
@@ -94,18 +114,19 @@ impl FailState {
     /// Marks the instance failed with `reason`. True for the first failure only, which is the
     /// one R4 reports; a later one keeps the first reason.
     pub fn fail(&self, reason: String) -> bool {
-        let first = !self.failed.swap(true, Ordering::SeqCst);
+        let first = self.reason.set(reason).is_ok();
+        self.failed.store(true, Ordering::SeqCst);
         if first {
-            let _ = self.reason.set(reason);
+            if let (Some(hook), Some(reason)) = (self.on_first.get(), self.reason()) {
+                let _ = catch(|| hook(reason));
+            }
         }
         first
     }
 
-    /// The first failure's reason, the report's fixed text. It may lag [`is_failed`] by an
-    /// instant on another thread; it is set before [`fail`] returns true.
+    /// The first failure's reason, the report's fixed text. Set once [`is_failed`] is true.
     ///
     /// [`is_failed`]: FailState::is_failed
-    /// [`fail`]: FailState::fail
     pub fn reason(&self) -> Option<&str> {
         self.reason.get().map(String::as_str)
     }

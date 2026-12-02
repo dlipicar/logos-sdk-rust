@@ -800,24 +800,11 @@ impl ConfinedServices {
         self.inner.publisher.last_publish_refusal_code()
     }
 
-    /// Marks the instance failed on a panic and triggers `report_failure` on the first panic.
+    /// Marks the instance failed on a panic. The first panic triggers `report_failure` and
+    /// answers every call in flight.
     pub fn record_panic(&self, method: &str) -> Failure {
         let reason = panic::panic_message(method);
-        let first = self.inner.fail_state.fail(reason.clone());
-        self.inner.lanes.drain_all_on_failure();
-        if first {
-            // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns.
-            unsafe {
-                report::submit_report_failure(
-                    &self.inner.module_name,
-                    self.inner.runtime_control as *const LogosRuntimeControlBinding,
-                    &reason,
-                    &self.inner.releases,
-                    &self.inner.handoff,
-                    &self.inner.service,
-                );
-            }
-        }
+        let _ = self.inner.fail_state.fail(reason.clone());
         Failure::module(reason)
     }
 
@@ -827,6 +814,149 @@ impl ConfinedServices {
         };
         // SAFETY: `invocation_access` validated at init and alive until destroy returns.
         unsafe { f(self.inner.invocation_access_state as *mut c_void) }
+    }
+}
+
+impl ConfinedShared {
+    /// The instance's first failure, wherever it was caught [G611, G612]: queued lane jobs and
+    /// suspended handlers are dropped, which answers their calls MODULE_ERROR, and the failure is
+    /// reported once.
+    fn instance_failed(&self, reason: &str) {
+        self.lanes.drain_all_on_failure();
+        self.executor.poster().instance_failed();
+        // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns.
+        unsafe {
+            report::submit_report_failure(
+                &self.module_name,
+                self.runtime_control as *const LogosRuntimeControlBinding,
+                reason,
+                &self.releases,
+                &self.handoff,
+                &self.service,
+            );
+        }
+    }
+}
+
+/// The failure of a call whose handler is gone without a result. On a failed instance it names the
+/// panic when this is the panic's own call (a lane job's, whose handler is dropped with the rest);
+/// otherwise the handler was dropped by destroy [G338, G611, G612].
+fn unanswered(fail_state: &FailState, method: &str) -> Failure {
+    if !fail_state.is_failed() {
+        return Failure::new(ErrorCode::NotReady, "module instance is being destroyed");
+    }
+    let own = panic::panic_message(method);
+    if fail_state.reason() == Some(own.as_str()) {
+        Failure::module(own)
+    } else {
+        Failure::module(panic::FAILED_MESSAGE)
+    }
+}
+
+/// Where the thread blocked in a synchronous entry waits for its answer.
+struct EntrySlot<T>(Mutex<Option<Result<T, Failure>>>, Condvar);
+
+impl<T> EntrySlot<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(EntrySlot(Mutex::new(None), Condvar::new()))
+    }
+
+    fn wait(&self) -> Result<T, Failure> {
+        let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            match g.take() {
+                Some(r) => return r,
+                None => g = self.1.wait(g).unwrap_or_else(|p| p.into_inner()),
+            }
+        }
+    }
+}
+
+/// The answer owed to a synchronous entry. Dropped without one, it answers [`unanswered`], so the
+/// entry returns whatever became of its handler.
+struct EntryReply<T> {
+    slot: Arc<EntrySlot<T>>,
+    fail_state: Arc<FailState>,
+    method: String,
+    answered: bool,
+}
+
+impl<T> EntryReply<T> {
+    fn new(slot: &Arc<EntrySlot<T>>, fail_state: &Arc<FailState>, method: &str) -> Self {
+        EntryReply {
+            slot: Arc::clone(slot),
+            fail_state: Arc::clone(fail_state),
+            method: method.to_owned(),
+            answered: false,
+        }
+    }
+
+    fn answer(mut self, r: Result<T, Failure>) {
+        self.put(r);
+    }
+
+    fn put(&mut self, r: Result<T, Failure>) {
+        self.answered = true;
+        *self.slot.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+        self.slot.1.notify_one();
+    }
+}
+
+impl<T> Drop for EntryReply<T> {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.put(Err(unanswered(&self.fail_state, &self.method)));
+        }
+    }
+}
+
+/// The completion owed to a deferred invocation: [`InvocationGuard`], which on a failed instance
+/// answers [`unanswered`].
+struct DeferredReply {
+    guard: InvocationGuard,
+    fail_state: Arc<FailState>,
+    method: String,
+}
+
+impl DeferredReply {
+    fn invocation(&self) -> &Invocation {
+        self.guard.invocation()
+    }
+}
+
+impl Drop for DeferredReply {
+    fn drop(&mut self) {
+        if self.fail_state.is_failed() {
+            self.invocation().complete_err(unanswered(&self.fail_state, &self.method));
+        }
+    }
+}
+
+/// What answers an entry with its handler's outcome, on the module thread.
+type Finish<T> = Box<dyn FnOnce(Result<T, panic::Panicked>)>;
+
+/// One entry's handler and what answers the entry with its outcome. However the task ends, the
+/// handler is dropped before the entry is answered: a typed handler may hold the pointers that
+/// the answer gives back to the caller.
+struct EntryTask<T> {
+    handler: Option<CatchUnwindFuture<dyn Future<Output = T>>>,
+    finish: Option<Finish<T>>,
+}
+
+impl<T> Future for EntryTask<T> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if let Some(handler) = &mut self.handler {
+            let Poll::Ready(outcome) = Pin::new(handler).poll(cx) else {
+                return Poll::Pending;
+            };
+            panic::drop_quietly(self.handler.take());
+            if let Some(finish) = self.finish.take() {
+                finish(outcome);
+            }
+        }
+        Poll::Ready(())
     }
 }
 
@@ -983,9 +1113,12 @@ impl<R: ConfinedRuntime> ConfinedHooks<R> {
         let posted = inst.shared.executor.poster().post_internal(move || {
             // SAFETY: module thread is joined during destroy step 4 before `inst` is freed.
             let inst = unsafe { &*(inst_addr as *const ConfinedInstance<R>) };
-            let guard = InvocationGuard::new(inv_for_post.clone());
+            let guard = DeferredReply {
+                guard: InvocationGuard::new(inv_for_post.clone()),
+                fail_state: Arc::clone(&inst.shared.fail_state),
+                method: method.clone(),
+            };
             if inst.shared.fail_state.is_failed() {
-                guard.invocation().complete_err(Failure::module(panic::FAILED_MESSAGE));
                 return;
             }
             if guard.invocation().is_cancelled() {
@@ -1012,25 +1145,23 @@ impl<R: ConfinedRuntime> ConfinedHooks<R> {
                     return;
                 }
             };
-            let fail_state = Arc::clone(&inst.shared.fail_state);
-            spawn_local(async move {
-                let outcome = CatchUnwindFuture { inner: fut }.await;
-                match outcome {
-                    Ok(Ok((bytes, sensitive))) => {
-                        if fail_state.is_failed() {
-                            guard.invocation().complete_err(Failure::module(panic::FAILED_MESSAGE));
-                        } else {
-                            guard.invocation().complete_ok(bytes, sensitive);
-                        }
-                    }
-                    Ok(Err(f)) => {
-                        guard.invocation().complete_err(f);
-                    }
-                    Err(panic::Panicked) => {
-                        let f = services.record_panic(&method_for_panic);
-                        guard.invocation().complete_err(f);
+            let finish = Box::new(move |outcome| match outcome {
+                Ok(Ok((bytes, sensitive))) => {
+                    if guard.fail_state.is_failed() {
+                        guard.invocation().complete_err(Failure::module(panic::FAILED_MESSAGE));
+                    } else {
+                        guard.invocation().complete_ok(bytes, sensitive);
                     }
                 }
+                Ok(Err(f)) => guard.invocation().complete_err(f),
+                Err(panic::Panicked) => {
+                    let f = services.record_panic(&method_for_panic);
+                    guard.invocation().complete_err(f);
+                }
+            });
+            spawn_local(EntryTask {
+                handler: Some(CatchUnwindFuture { inner: fut }),
+                finish: Some(finish),
             });
         });
         if !posted {
@@ -1148,25 +1279,8 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
             }
         });
 
-        let rc_addr = inp.runtime_control as usize;
-        let mod_name_for_lane = mod_name.clone();
-        let rel_for_lane = Arc::clone(&releases);
-        let ho_for_lane = Arc::clone(&handoff);
-        let svc_for_lane = Arc::clone(&service);
-        let on_first_lane_panic = Arc::new(move |reason: &str| {
-            // SAFETY: `rc_addr` stays valid until destroy returns.
-            unsafe {
-                report::submit_report_failure(
-                    &mod_name_for_lane,
-                    rc_addr as *const LogosRuntimeControlBinding,
-                    reason,
-                    &rel_for_lane,
-                    &ho_for_lane,
-                    &svc_for_lane,
-                );
-            }
-        });
-        let lanes = Arc::new(LaneRegistry::new(Arc::clone(&fail_state), Some(on_first_lane_panic)));
+        // The instance's own first-failure hook, set below, covers the lanes' panics too.
+        let lanes = Arc::new(LaneRegistry::new(Arc::clone(&fail_state), None));
 
         let shared = Arc::new(ConfinedShared {
             module_name: mod_name,
@@ -1182,6 +1296,12 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
             service,
             handoff,
         });
+        let weak = Arc::downgrade(&shared);
+        shared.fail_state.on_first_failure(Box::new(move |reason| {
+            if let Some(shared) = weak.upgrade() {
+                shared.instance_failed(reason);
+            }
+        }));
 
         let init_data = ConfinedModuleInit {
             services: ConfinedServices { inner: Arc::clone(&shared) },
@@ -1319,6 +1439,9 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                     "module instance is being destroyed",
                 ));
             };
+            if inst.shared.fail_state.is_failed() {
+                return Err(Failure::module(panic::FAILED_MESSAGE));
+            }
             match panic::catch(|| m.apply_configuration(&bytes)) {
                 Ok(r) => r,
                 Err(panic::Panicked) => {
@@ -1387,22 +1510,17 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         // SAFETY: `sync_ctx` stays valid until this synchronous dispatch returns.
         let inv = unsafe { Invocation::for_sync(sync_ctx) };
 
-        let done = Arc::new((Mutex::new(None::<Result<(Vec<u8>, bool), Failure>>), Condvar::new()));
-        let done_tx = Arc::clone(&done);
+        let slot = EntrySlot::<(Vec<u8>, bool)>::new();
+        let reply = EntryReply::new(&slot, &inst.shared.fail_state, &method_str);
         let inst_addr = module as usize;
         let inv_for_post = inv.clone();
-        let posted = inst.shared.executor.poster().post_internal(move || {
-            // SAFETY: running on the module thread while dispatch waits on `done`.
+        // A refused post drops `reply`, which answers as well.
+        inst.shared.executor.poster().post_internal(move || {
+            // SAFETY: running on the module thread while dispatch waits on `slot`.
             let inst = unsafe { &*(inst_addr as *const ConfinedInstance<R>) };
             // SAFETY: executing on the confined module thread.
             let maybe_m = unsafe { inst.clone_module_on_thread() };
-            let Some(m) = maybe_m else {
-                let (l, cv) = &*done_tx;
-                *l.lock().unwrap_or_else(|p| p.into_inner()) = Some(Err(Failure::new(
-                    ErrorCode::NotReady,
-                    "module instance is being destroyed",
-                )));
-                cv.notify_one();
+            let (Some(m), false) = (maybe_m, inst.shared.fail_state.is_failed()) else {
                 return;
             };
             let method_for_panic = method_str.clone();
@@ -1411,41 +1529,26 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 match panic::catch(|| R::dispatch_async(m, method_str, params_vec, inv_for_post)) {
                     Ok(f) => f,
                     Err(panic::Panicked) => {
-                        let f = services.record_panic(&method_for_panic);
-                        let (l, cv) = &*done_tx;
-                        *l.lock().unwrap_or_else(|p| p.into_inner()) = Some(Err(f));
-                        cv.notify_one();
+                        reply.answer(Err(services.record_panic(&method_for_panic)));
                         return;
                     }
                 };
             let fail_state = Arc::clone(&inst.shared.fail_state);
-            spawn_local(async move {
-                let outcome = match (CatchUnwindFuture { inner: fut }).await {
-                    Ok(Ok(ok)) => {
-                        if fail_state.is_failed() {
-                            Err(Failure::module(panic::FAILED_MESSAGE))
-                        } else {
-                            Ok(ok)
-                        }
+            let finish = Box::new(move |outcome| {
+                reply.answer(match outcome {
+                    Ok(Ok(_)) if fail_state.is_failed() => {
+                        Err(Failure::module(panic::FAILED_MESSAGE))
                     }
-                    Ok(Err(f)) => Err(f),
+                    Ok(r) => r,
                     Err(panic::Panicked) => Err(services.record_panic(&method_for_panic)),
-                };
-                let (l, cv) = &*done_tx;
-                *l.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
-                cv.notify_one();
+                });
+            });
+            spawn_local(EntryTask {
+                handler: Some(CatchUnwindFuture { inner: fut }),
+                finish: Some(finish),
             });
         });
-        if !posted {
-            inv.mark_sync_done();
-            return diag::fail(ErrorCode::NotReady, "module instance is being destroyed");
-        }
-        let (l, cv) = &*done;
-        let mut g = l.lock().unwrap_or_else(|p| p.into_inner());
-        while g.is_none() {
-            g = cv.wait(g).unwrap_or_else(|p| p.into_inner());
-        }
-        let res = g.take().expect("signaled");
+        let res = slot.wait();
         inv.mark_sync_done();
         match res {
             Ok((mut bytes, sensitive)) => {
@@ -1470,7 +1573,7 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
     }
 
     unsafe fn call(
-        _binding: &'static Binding,
+        binding: &'static Binding,
         method: usize,
         module: *mut LogosModuleContext,
         response_owner: *mut LogosResponseOwner,
@@ -1494,25 +1597,22 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         // SAFETY: `sync_ctx` stays valid until this synchronous typed call returns.
         let inv = unsafe { Invocation::for_sync(sync_ctx) };
 
-        let done = Arc::new((Mutex::new(None::<Result<(), Failure>>), Condvar::new()));
-        let done_tx = Arc::clone(&done);
+        // The name a panic's message gives, as shared mode's.
+        let name = binding.methods.get(method).copied().unwrap_or("call");
+        let slot = EntrySlot::<()>::new();
+        let reply = EntryReply::new(&slot, &inst.shared.fail_state, name);
         let inst_addr = module as usize;
         let owner_addr = response_owner as usize;
         let param_addrs: Vec<usize> = params.iter().map(|p| *p as usize).collect();
         let inv_for_post = inv.clone();
-        let posted = inst.shared.executor.poster().post_internal(move || {
-            // SAFETY: running on the module thread while the caller thread is blocked on `done`,
-            // so `response_owner` and all `params` pointers remain valid until we signal `done`.
+        // A refused post drops `reply`, which answers as well.
+        inst.shared.executor.poster().post_internal(move || {
+            // SAFETY: running on the module thread while the caller thread is blocked on `slot`,
+            // so `response_owner` and all `params` pointers remain valid until `reply` answers.
             let inst = unsafe { &*(inst_addr as *const ConfinedInstance<R>) };
             // SAFETY: executing on the confined module thread.
             let maybe_m = unsafe { inst.clone_module_on_thread() };
-            let Some(m) = maybe_m else {
-                let (l, cv) = &*done_tx;
-                *l.lock().unwrap_or_else(|p| p.into_inner()) = Some(Err(Failure::new(
-                    ErrorCode::NotReady,
-                    "module instance is being destroyed",
-                )));
-                cv.notify_one();
+            let (Some(m), false) = (maybe_m, inst.shared.fail_state.is_failed()) else {
                 return;
             };
             let ptrs: Vec<*const c_void> =
@@ -1532,52 +1632,32 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
             }) {
                 Ok(f) => f,
                 Err(panic::Panicked) => {
-                    let f = services.record_panic("call");
-                    let (l, cv) = &*done_tx;
-                    *l.lock().unwrap_or_else(|p| p.into_inner()) = Some(Err(f));
-                    cv.notify_one();
+                    reply.answer(Err(services.record_panic(name)));
                     return;
                 }
             };
             let fail_state = Arc::clone(&inst.shared.fail_state);
-            spawn_local(async move {
-                // Note: `LogosResult` from the module thread may point to the module thread's
-                // thread-local `diag` buffer, so copy any error into an owned `Failure` before
-                // handing it back to the calling thread!
-                let outcome = match (CatchUnwindFuture { inner: fut }).await {
-                    Ok(r) => {
-                        if fail_state.is_failed() {
-                            Err(Failure::module(panic::FAILED_MESSAGE))
-                        } else if r.code == ErrorCode::Ok.raw() {
-                            Ok(())
-                        } else {
-                            // SAFETY: `r` was just produced on this thread.
-                            match unsafe { read_status(r) } {
-                                Ok(()) => Ok(()),
-                                Err(f) => Err(f),
-                            }
-                        }
-                    }
-                    Err(panic::Panicked) => Err(services.record_panic("call")),
-                };
-                let (l, cv) = &*done_tx;
-                *l.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
-                cv.notify_one();
+            // Note: `LogosResult` from the module thread may point to the module thread's
+            // thread-local `diag` buffer, so copy any error into an owned `Failure` before
+            // handing it back to the calling thread!
+            let finish = Box::new(move |outcome: Result<LogosResult, panic::Panicked>| {
+                reply.answer(match outcome {
+                    Ok(_) if fail_state.is_failed() => Err(Failure::module(panic::FAILED_MESSAGE)),
+                    Ok(r) if r.code == ErrorCode::Ok.raw() => Ok(()),
+                    // SAFETY: `r` was just produced on this thread.
+                    Ok(r) => unsafe { read_status(r) },
+                    Err(panic::Panicked) => Err(services.record_panic(name)),
+                });
+            });
+            spawn_local(EntryTask {
+                handler: Some(CatchUnwindFuture { inner: fut }),
+                finish: Some(finish),
             });
         });
-        if !posted {
-            inv.mark_sync_done();
-            return diag::fail(ErrorCode::NotReady, "module instance is being destroyed");
-        }
-        let (l, cv) = &*done;
-        let mut g = l.lock().unwrap_or_else(|p| p.into_inner());
-        while g.is_none() {
-            g = cv.wait(g).unwrap_or_else(|p| p.into_inner());
-        }
-        let res = g.take().expect("signaled");
+        let res = slot.wait();
         inv.mark_sync_done();
         match res {
-            Ok(_) => diag::ok_result(),
+            Ok(()) => diag::ok_result(),
             Err(f) => diag::failure_result(&f),
         }
     }

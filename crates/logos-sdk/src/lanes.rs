@@ -8,6 +8,7 @@
 //!   answered `CANCELLED` without running.
 //! - On instance failure (first caught panic), queued jobs are drained and answered `MODULE_ERROR`,
 //!   and any already-running job has its result replaced by `MODULE_ERROR` (Fable P12).
+//! - A job that panics is answered through its `abort_with`, with `MODULE_ERROR` (G611).
 //! - At destroy step 3 (after the author's `destroy`), lanes close: queued jobs are answered
 //!   `NOT_READY` (G338) and running jobs are joined (or detached if declared).
 
@@ -364,8 +365,8 @@ impl LanePool {
                 continue;
             }
             self.running.fetch_add(1, Ordering::SeqCst);
-            let method = job.method;
-            let res = panic::catch(job.run);
+            let QueuedJob { method, run, abort_with, .. } = job;
+            let res = panic::catch(run);
             self.running.fetch_sub(1, Ordering::SeqCst);
             if res.is_err() {
                 let reason = panic::panic_message(&method);
@@ -376,6 +377,10 @@ impl LanePool {
                         let _ = panic::catch(|| hook(&reason));
                     }
                 }
+                // The job's own call waits for an answer the job did not give [G611].
+                let _ = panic::catch(|| abort_with(Failure::module(reason)));
+            } else {
+                panic::drop_quietly(abort_with);
             }
         }
     }
@@ -514,6 +519,30 @@ mod tests {
         assert_eq!(*cancelled.lock().unwrap(), Some(ErrorCode::Cancelled));
 
         release.wait();
+        pool.close_and_join();
+    }
+
+    /// [G611] A job that panics never answers, so its `abort_with` does.
+    #[test]
+    fn panicking_job_is_answered() {
+        let fs = Arc::new(FailState::new());
+        let pool = LanePool::new(LaneConfig::default(), Arc::clone(&fs), None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = pool.alloc_job_id();
+        pool.submit(
+            id,
+            "seal",
+            &|| false,
+            None,
+            Box::new(|| panic!("a probe's panic")),
+            Box::new(move |f| tx.send((f.code(), f.message().map(str::to_owned))).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)),
+            Ok((ErrorCode::Module, Some("panic in `seal`".into())))
+        );
+        assert!(fs.is_failed());
         pool.close_and_join();
     }
 
