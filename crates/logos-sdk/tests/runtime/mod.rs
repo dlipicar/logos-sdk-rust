@@ -77,11 +77,11 @@ impl Runtime {
     }
 
     pub fn wait_for_waiting(&self, n: usize) {
-        let until = Instant::now() + HUNG;
-        while self.waiting.load(Ordering::SeqCst) < n {
-            assert!(Instant::now() < until, "the handler did not start");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for(&self.waiting, n, "the handler did not start");
+    }
+
+    pub fn wait_for_report(&self) {
+        wait_for(&self.reports, 1, "no failure was reported");
     }
 
     pub fn open_gate(&self) {
@@ -94,6 +94,14 @@ impl Runtime {
         while !*g {
             g = self.gate.1.wait(g).unwrap();
         }
+    }
+}
+
+fn wait_for(count: &AtomicUsize, n: usize, otherwise: &str) {
+    let until = Instant::now() + HUNG;
+    while count.load(Ordering::SeqCst) < n {
+        assert!(Instant::now() < until, "{otherwise}");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -146,8 +154,9 @@ unsafe extern "C" fn rc_prepare(
     // SAFETY: the binding's state is the test's leaked `Runtime`; the rest is the SDK's call.
     unsafe {
         let rt = &*(*rc).state.cast::<Runtime>();
-        assert_eq!(CStr::from_ptr(method), c"report_failure");
-        rt.reports.fetch_add(1, Ordering::SeqCst);
+        if CStr::from_ptr(method) == c"report_failure" {
+            rt.reports.fetch_add(1, Ordering::SeqCst);
+        }
         if rt.destroyed.load(Ordering::SeqCst) {
             rt.late_calls.fetch_add(1, Ordering::SeqCst);
         }

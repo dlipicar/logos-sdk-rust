@@ -22,7 +22,7 @@ use crate::failure::{
     MAX_MESSAGE_BYTES, PathSegment,
 };
 use crate::module::{Binding, Hooks};
-use crate::panic::{self, FailState, Guarded};
+use crate::panic::{self, FailState};
 use crate::report::{self, HandoffFn, ReleaseSet};
 use crate::schema;
 use crate::service::ServiceThread;
@@ -82,23 +82,36 @@ pub struct Services {
     invocation_access_state: *mut c_void,
     invocation_access_current:
         Option<unsafe extern "C" fn(state: *mut c_void) -> *const LogosInvocationContext>,
+    /// The instance's own `Arc`, as `Arc::as_ptr` gives it.
+    fail: *const FailState,
 }
 
 // SAFETY: The Runtime Control binding, publish callback, and invocation access are owned by the
-// Runtime for the instance's lifetime and are thread-safe by INTERFACE §2.6 and §2.8.
+// Runtime for the instance's lifetime and are thread-safe by INTERFACE §2.6 and §2.8. `fail` is
+// the instance's, for the same lifetime.
 unsafe impl Send for Services {}
 // SAFETY: As above.
 unsafe impl Sync for Services {}
 
 impl Services {
     /// Builds [`Services`] from a validated [`LogosModuleInitInput`].
-    fn from_input(input: &LogosModuleInitInput) -> Self {
+    fn from_input(input: &LogosModuleInitInput, fail: &Arc<FailState>) -> Self {
         Services {
             runtime_control: input.runtime_control,
             publish_fn: input.publish,
             publish_user_data: input.publish_user_data,
             invocation_access_state: input.invocation_access.state,
             invocation_access_current: input.invocation_access.current,
+            fail: Arc::as_ptr(fail),
+        }
+    }
+
+    /// The instance's failure state, which a consumer's handlers fail too.
+    pub(crate) fn fail_state(&self) -> Arc<FailState> {
+        // SAFETY: `fail` is the pointer of an `Arc` that the instance holds until destroy returns.
+        unsafe {
+            Arc::increment_strong_count(self.fail);
+            Arc::from_raw(self.fail)
         }
     }
 
@@ -818,32 +831,10 @@ pub trait SharedRuntime: 'static {
 }
 
 struct SharedInstance<M> {
-    module_name: String,
-    runtime_control: usize,
     instance: M,
-    fail: FailState,
+    fail: Arc<FailState>,
     service: Arc<ServiceThread>,
     releases: Arc<ReleaseSet>,
-    handoff: HandoffFn,
-}
-
-impl<M> SharedInstance<M> {
-    fn maybe_report_first_panic(&self, guarded: Guarded) {
-        if guarded == Guarded::FirstPanic {
-            let reason = self.fail.reason().unwrap_or("panic in module");
-            // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns.
-            unsafe {
-                report::submit_report_failure(
-                    &self.module_name,
-                    self.runtime_control as *const LogosRuntimeControlBinding,
-                    reason,
-                    &self.releases,
-                    &self.handoff,
-                    &self.service,
-                );
-            }
-        }
-    }
 }
 
 /// [`Hooks`] implementation for a shared-mode provider ([`SharedRuntime`]).
@@ -868,7 +859,8 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         }
         // SAFETY: `input` was validated by `check_init_input`.
         let inp = unsafe { &*input };
-        let services = Services::from_input(inp);
+        let fail = Arc::new(FailState::new());
+        let services = Services::from_input(inp, &fail);
         let state_dir = if inp.state_dir.is_null() {
             None
         } else {
@@ -900,24 +892,38 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
             _ => {}
         }
         let init = ModuleInit { services, state_dir, configuration, configuration_revision: None };
-        let instance = match panic::guard_init(|| R::create(init)) {
-            Ok(m) => m,
-            Err(f) => return diag::failure_result(&f),
-        };
         let module_name = binding.module.to_string_lossy().into_owned();
         let service = Arc::new(ServiceThread::new(module_name.clone()));
         let releases = Arc::new(ReleaseSet::new());
         let svc_ho = Arc::clone(&service);
         let handoff: HandoffFn = Arc::new(move |task| svc_ho.post(task).is_ok());
-        let boxed = Box::new(SharedInstance {
-            module_name,
-            runtime_control: inp.runtime_control as usize,
-            instance,
-            fail: FailState::new(),
-            service,
-            releases,
-            handoff,
-        });
+        // The first failure is reported wherever it was caught: in an entry, or in a consumer's
+        // handler [G611].
+        let (svc_rep, rel_rep) = (Arc::clone(&service), Arc::clone(&releases));
+        let runtime_control = inp.runtime_control as usize;
+        fail.on_first_failure(Box::new(move |reason| {
+            // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns, and so does
+            // all that can fail the instance.
+            unsafe {
+                report::submit_report_failure(
+                    &module_name,
+                    runtime_control as *const LogosRuntimeControlBinding,
+                    reason,
+                    &rel_rep,
+                    &handoff,
+                    &svc_rep,
+                );
+            }
+        }));
+        let instance = match panic::guard_init(|| R::create(init)) {
+            Ok(m) => m,
+            Err(f) => {
+                service.shutdown_and_join();
+                releases.sweep();
+                return diag::failure_result(&f);
+            }
+        };
+        let boxed = Box::new(SharedInstance { instance, fail, service, releases });
         // SAFETY: `out_context` is non-null and writable.
         unsafe { *out_context = Box::into_raw(boxed).cast::<LogosModuleContext>() };
         diag::ok_result()
@@ -958,7 +964,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         let shared = unsafe { &*module.cast::<SharedInstance<R::Instance>>() };
         // SAFETY: checked non-null with nonzero length above.
         let bytes = unsafe { std::slice::from_raw_parts(configuration, len) };
-        let (r, g) =
+        let (r, _) =
             panic::guard_call(
                 &shared.fail,
                 "apply_configuration",
@@ -967,7 +973,6 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
                     Err(f) => diag::failure_result(&f),
                 },
             );
-        shared.maybe_report_first_panic(g);
         r
     }
 
@@ -1016,7 +1021,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         };
         // SAFETY: `module` is a live `SharedInstance` from `init`.
         let shared = unsafe { &*module.cast::<SharedInstance<R::Instance>>() };
-        let (r, g) = panic::guard_call(&shared.fail, bare, || {
+        let (r, _) = panic::guard_call(&shared.fail, bare, || {
             let mut resp = match R::dispatch(&shared.instance, bare, slice) {
                 Ok(b) => b,
                 Err(f) => return diag::failure_result(&f),
@@ -1035,7 +1040,6 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
                 Err(f) => diag::failure_result(&f),
             }
         });
-        shared.maybe_report_first_panic(g);
         r
     }
 
@@ -1056,11 +1060,10 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         let name = binding.methods.get(method).copied().unwrap_or("unknown");
         // SAFETY: `module` is a live `SharedInstance` from `init`.
         let shared = unsafe { &*module.cast::<SharedInstance<R::Instance>>() };
-        let (r, g) = panic::guard_call(&shared.fail, name, || {
+        let (r, _) = panic::guard_call(&shared.fail, name, || {
             // SAFETY: `response_owner` is non-null and `params` matches header order.
             unsafe { R::call(&shared.instance, method, response_owner, params) }
         });
-        shared.maybe_report_first_panic(g);
         r
     }
 }

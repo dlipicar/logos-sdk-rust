@@ -7,9 +7,8 @@
 //!
 //! - answers the call MODULE_ERROR, with the fixed message "panic in `<method>`";
 //! - marks the instance failed ([`FailState`]), so every later call answers MODULE_ERROR;
-//! - is reported once through Runtime Control `report_failure`. **That report is R4's** (a
-//!   prepared call, S4); R1 keeps the state it needs: [`FailState::fail`] says which panic was
-//!   the first, and [`FailState::reason`] keeps the report's reason.
+//! - is reported once through Runtime Control `report_failure`, with a prepared call (S4) that the
+//!   instance's [`FailState::on_first_failure`] hook submits ([`crate::report`]).
 //!
 //! A panic during `init` fails `init` and makes no report (R l.3654 speaks of a ready module);
 //! one during `destroy` is logged and destroy completes [G611, G612].
@@ -112,7 +111,7 @@ impl FailState {
     }
 
     /// Marks the instance failed with `reason`. True for the first failure only, which is the
-    /// one R4 reports; a later one keeps the first reason.
+    /// one reported; a later one keeps the first reason.
     pub fn fail(&self, reason: String) -> bool {
         let first = self.reason.set(reason).is_ok();
         self.failed.store(true, Ordering::SeqCst);
@@ -122,6 +121,14 @@ impl FailState {
             }
         }
         first
+    }
+
+    /// Runs an author's callback that answers no call: a posted closure, a consumer's handler. A
+    /// panic fails the instance, with `what` in place of a method's name [G611, G612].
+    pub(crate) fn guard_callback(&self, what: &str, f: impl FnOnce()) {
+        if catch(f).is_err() {
+            let _ = self.fail(panic_message(what));
+        }
     }
 
     /// The first failure's reason, the report's fixed text. Set once [`is_failed`] is true.
@@ -139,7 +146,7 @@ pub enum Guarded {
     Ran,
     /// The instance had already failed; the body did not run.
     AlreadyFailed,
-    /// The body panicked and this was the instance's first failure: the one to report (R4).
+    /// The body panicked and this was the instance's first failure: the one reported.
     FirstPanic,
     /// The body panicked after an earlier failure.
     LaterPanic,

@@ -450,7 +450,7 @@ fn run_next(state: &ExecutorState) -> Result<(), FinalDrop> {
             if state.fail_state.is_failed() {
                 panic::drop_quietly(f);
             } else {
-                let _ = panic::catch(f);
+                state.fail_state.guard_callback("posted closure", f);
             }
         }
         ExecMsg::Internal(f) => {

@@ -94,10 +94,13 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
 Every ABI entry, trampoline, lane worker, executor task, publisher, and service thread runs under
 `catch_unwind`:
 - On the first caught panic in a ready instance: the failing call answers `MODULE_ERROR`, the
-  instance enters the failed state (every subsequent call answers `MODULE_ERROR`, queued lane jobs
+  instance enters the failed state (every subsequent call answers `MODULE_ERROR`, a confined
+  instance's calls in flight are answered `MODULE_ERROR` and their tasks dropped, queued lane jobs
   drain as `MODULE_ERROR`, running lane job results are replaced with `MODULE_ERROR`, and author
   posted closures are skipped), and the SDK submits one prepared `report_failure` call to Runtime
   Control carrying fixed text `"panic in \`<method>\`"` — never the panic payload.
+- A panic in a callback that answers no call (a posted closure, an event, end or completion
+  handler) fails the instance the same way. The report names the kind of callback.
 - Marked fields use `Sensitive<T>`, which prints no value in `Debug`/`Display` and wipes on drop.
 - **Abort profiles:** A crate built with `panic = "abort"` cannot unwind. Place it in its own
   process (`hosted_dynamic` / `placement = "process"`), never in `direct_dynamic`.

@@ -8,6 +8,7 @@ use logos_sdk::async_provider::{
     CallTypedFuture, ConfinedHooks, ConfinedModuleInit, ConfinedRuntime, ConfinedServices,
     DispatchFuture, Invocation,
 };
+use logos_sdk::consumer::{PreparedCall, RouteSet};
 use logos_sdk::failure::{ErrorCode, Failure};
 use logos_sdk::lanes::{DestroyPolicy, FullQueuePolicy, LaneConfig, LanePool};
 use logos_sdk::module::Binding;
@@ -83,6 +84,7 @@ struct Probe {
     /// A lane whose jobs outlive the instance.
     detached: Arc<LanePool>,
     slot: Arc<Oneshot>,
+    calls: Mutex<Vec<(PreparedCall, RouteSet)>>,
 }
 
 impl Probe {
@@ -188,6 +190,19 @@ impl Probe {
                 })
                 .await
             }
+            "post_panic" => {
+                self.services.poster().post(|| panic!("a probe's panic"));
+                Ok(vec![0xA0])
+            }
+            // A consumer's call, whose completion handler panics.
+            "completion_panic" => {
+                let set = RouteSet::new_confined(&self.services)?;
+                let call =
+                    set.prepare_rc_raw("probe", &[0xA0], None, |_| panic!("a probe's panic"))?;
+                call.submit();
+                self.calls.lock().unwrap().push((call, set));
+                Ok(vec![0xA0])
+            }
             "reentered_hold" => {
                 let ctx = rt.module.load(Ordering::SeqCst);
                 // SAFETY: as above.
@@ -220,7 +235,14 @@ impl ConfinedRuntime for Probe {
             on_destroy: DestroyPolicy::Detach,
             ..LaneConfig::default()
         });
-        Ok(Probe { runtime, services: init.services, lane, detached, slot: Oneshot::new() })
+        Ok(Probe {
+            runtime,
+            services: init.services,
+            lane,
+            detached,
+            slot: Oneshot::new(),
+            calls: Mutex::default(),
+        })
     }
 
     fn destroy(&self) {
@@ -376,6 +398,18 @@ fn a_detached_job_reports_nothing_after_destroy() {
     runtime.open_gate();
     runtime.wait_for_waiting(2);
     assert_eq!(runtime.late_calls.load(Ordering::SeqCst), 0);
+}
+
+/// [G611, G612] A panic in a callback that answers no call fails the instance too.
+#[test]
+fn a_callback_panic_fails_the_instance() {
+    for method in ["post_panic", "completion_panic"] {
+        let inst = ProbeInstance::new(&BINDING);
+        inst.dispatch(method);
+        inst.runtime.wait_for_report();
+        let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
+        assert_eq!(inst.dispatch("echo"), failed, "{method}");
+    }
 }
 
 /// [SPEC INTERFACE §2.8] "Direct publication is a re-entrancy boundary": an entry that comes on the

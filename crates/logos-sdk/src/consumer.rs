@@ -14,7 +14,7 @@ use crate::cbor::{self, DecodeOptions};
 use crate::common::logos::SchemaCommitment;
 use crate::executor::{Poster, is_on_any_module_thread};
 use crate::failure::{ErrorCode, Failure};
-use crate::panic;
+use crate::panic::{self, FailState};
 use crate::provider::{Event, Services, check_runtime_control, read_status};
 use crate::report::{HandoffFn, ReleaseSet};
 use crate::runtime_control::logos::runtime::RouteId;
@@ -254,6 +254,7 @@ impl Drop for PreparedCall {
 
 struct CompletionBox {
     call_id: u64,
+    fail: Arc<FailState>,
     marked: bool,
     on_done: Option<Box<dyn FnOnce(RawCallResult) + Send + 'static>>,
 }
@@ -297,10 +298,7 @@ unsafe extern "C" fn consumer_complete_trampoline(
 
         let _guard = CompletionGuard::enter(cb.call_id);
         if let Some(f) = cb.on_done.take() {
-            let res = panic::catch(move || f(outcome));
-            if res.is_err() {
-                panic::log_line("panic inside prepared call completion handler");
-            }
+            cb.fail.guard_callback("completion handler", move || f(outcome));
         } else if cb.marked {
             if let Ok(mut b) = outcome {
                 b.wipe();
@@ -432,6 +430,7 @@ struct SubQueue {
 
 struct SubShared {
     route_id: u64,
+    fail: Arc<FailState>,
     sub_id: AtomicU64,
     delivery_bound: usize,
     route_weak: Weak<RouteInner>,
@@ -456,7 +455,7 @@ impl SubShared {
         let cb = self.on_end.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(f) = cb {
             let _guard = RouteCallbackGuard::enter(self.route_id, self.id());
-            let _ = panic::catch(move || f(reason));
+            self.fail.guard_callback("subscription end handler", move || f(reason));
         }
     }
 
@@ -531,7 +530,7 @@ fn subscription_delivery_loop(sub: Arc<SubShared>) {
         match step {
             Ok(bytes) => {
                 let _guard = RouteCallbackGuard::enter(sub.route_id, sub.id());
-                let _ = panic::catch(|| (sub.on_event)(bytes));
+                sub.fail.guard_callback("event handler", || (sub.on_event)(bytes));
             }
             Err(Some(reason)) => {
                 if reason == ErrorCode::Module && !sub.unsubscribed.swap(true, Ordering::SeqCst) {
@@ -589,6 +588,8 @@ struct RouteInner {
     released: AtomicBool,
     releases: Arc<ReleaseSet>,
     handoff: HandoffFn,
+    /// The instance's: a panic in one of the route's handlers fails it.
+    fail: Arc<FailState>,
     on_end: Option<RouteEndCallback>,
     subs: Mutex<HashMap<LogosSubscriptionId, Arc<SubShared>>>,
     /// Keeps raw user_data pointer for `observe_end` / `observe_subscription_end` alive until
@@ -638,7 +639,7 @@ unsafe extern "C" fn route_end_trampoline(reason: LogosErrorCode, user_data: *mu
             let code = ErrorCode::from_raw(reason).unwrap_or(ErrorCode::Module);
             let _guard = RouteCallbackGuard::enter(st.route_id, 0);
             if let Some(cb) = &inner.on_end {
-                let _ = panic::catch(|| cb(code));
+                inner.fail.guard_callback("route end handler", || cb(code));
             }
         }
     });
@@ -702,6 +703,7 @@ impl RouteInner {
         handle: LogosRouteHandle,
         releases: Arc<ReleaseSet>,
         handoff: HandoffFn,
+        fail: Arc<FailState>,
         on_end: Option<RouteEndCallback>,
     ) -> Self {
         RouteInner {
@@ -712,6 +714,7 @@ impl RouteInner {
             released: AtomicBool::new(false),
             releases,
             handoff,
+            fail,
             on_end,
             subs: Mutex::new(HashMap::new()),
             cb_state: Mutex::new(None),
@@ -957,6 +960,7 @@ impl Route {
         let call_id = self.inner.releases.alloc_id();
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
+            fail: Arc::clone(&self.inner.fail),
             marked,
             on_done: Some(Box::new(on_done)),
         }));
@@ -1165,6 +1169,7 @@ impl Route {
         let bound = delivery_bound.max(1);
         let placeholder_sub = Arc::new(SubShared {
             route_id: self.inner.id,
+            fail: Arc::clone(&self.inner.fail),
             sub_id: AtomicU64::new(0),
             delivery_bound: bound,
             route_weak: Arc::downgrade(&self.inner),
@@ -1284,6 +1289,7 @@ pub struct RouteSet {
     releases: Arc<ReleaseSet>,
     service: Arc<ServiceThread>,
     handoff: HandoffFn,
+    fail: Arc<FailState>,
     routes: Mutex<Vec<Route>>,
     sub_cbs_all: Mutex<Vec<Arc<Mutex<Vec<usize>>>>>,
     closed: AtomicBool,
@@ -1309,6 +1315,7 @@ impl RouteSet {
             releases: Arc::new(ReleaseSet::new()),
             service,
             handoff,
+            fail: services.fail_state(),
             routes: Mutex::new(Vec::new()),
             sub_cbs_all: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
@@ -1336,6 +1343,7 @@ impl RouteSet {
             releases: Arc::new(ReleaseSet::new()),
             service,
             handoff,
+            fail: Arc::clone(services.fail_state()),
             routes: Mutex::new(Vec::new()),
             sub_cbs_all: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
@@ -1436,6 +1444,7 @@ impl RouteSet {
         let call_id = self.releases.alloc_id();
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
+            fail: Arc::clone(&self.fail),
             marked: false,
             on_done: Some(Box::new(on_done)),
         }));
@@ -1554,6 +1563,7 @@ impl RouteSet {
             raw,
             Arc::clone(&self.releases),
             Arc::clone(&self.handoff),
+            Arc::clone(&self.fail),
             on_route_end,
         ));
         let (id, raw_ptr) = (inner.id, inner.raw);
@@ -1795,6 +1805,7 @@ mod tests {
         let holder_cb = Arc::clone(&holder);
         let id1 = rels.alloc_id();
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+            fail: Arc::new(FailState::new()),
             call_id: id1,
             marked: false,
             on_done: Some(Box::new(move |_res| {
@@ -2006,7 +2017,20 @@ mod tests {
         observe_subscription_end: Some(mock_observe_subscription_end),
     };
 
+    fn new_route(handle: LogosRouteHandle, on_end: Option<RouteEndCallback>) -> Route {
+        let (releases, fail) = (Arc::new(ReleaseSet::new()), Arc::new(FailState::new()));
+        let inner = RouteInner::new(handle, releases, Arc::new(|_| false), fail, on_end);
+        Route { inner: Arc::new(inner), sub_cbs: Arc::default() }
+    }
+
     fn mock_route(in_call: impl Fn() + Send + Sync + 'static) -> (Route, &'static MockRoute) {
+        let (handle, m) = mock_handle(in_call);
+        (new_route(handle, None), m)
+    }
+
+    fn mock_handle(
+        in_call: impl Fn() + Send + Sync + 'static,
+    ) -> (LogosRouteHandle, &'static MockRoute) {
         let m: &'static MockRoute = Box::leak(Box::new(MockRoute {
             in_use: AtomicUsize::new(0),
             overlaps: AtomicUsize::new(0),
@@ -2018,8 +2042,7 @@ mod tests {
             vtable: &MOCK_ROUTE,
             state: (&raw const *m).cast_mut().cast::<c_void>(),
         };
-        let inner = RouteInner::new(handle, Arc::new(ReleaseSet::new()), Arc::new(|_| false), None);
-        (Route { inner: Arc::new(inner), sub_cbs: Arc::default() }, m)
+        (handle, m)
     }
 
     const HUNG: std::time::Duration = std::time::Duration::from_secs(10);
@@ -2134,5 +2157,57 @@ mod tests {
         std::thread::spawn(move || tx.send(route.call_raw("ping", &[0xA0])));
         assert_eq!(rx.recv_timeout(HUNG), Ok(Ok(vec![0xA0])), "the call waited for itself");
         assert_eq!(m.overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    /// [G611, G612] A panic in any of a consumer's handlers fails the instance.
+    #[test]
+    fn a_handler_panic_fails_the_instance() {
+        let handle = || mock_handle(|| {}).0;
+        let reason = |route: &Route| {
+            let until = std::time::Instant::now() + HUNG;
+            while !route.inner.fail.is_failed() && std::time::Instant::now() < until {
+                pause();
+            }
+            route.inner.fail.reason().map(str::to_owned)
+        };
+
+        let route = new_route(handle(), None);
+        let on_event: EventCallback = Box::new(|_| panic!("a probe's panic"));
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        sub.inner.push_event(vec![0xA0]);
+        assert_eq!(reason(&route).as_deref(), Some("panic in `event handler`"));
+
+        let route = new_route(handle(), None);
+        let on_end: SubscriptionEndCallback = Box::new(|_| panic!("a probe's panic"));
+        let sub = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), Some(on_end)).unwrap();
+        sub.inner.signal_runtime_end(ErrorCode::NotReady);
+        assert_eq!(reason(&route).as_deref(), Some("panic in `subscription end handler`"));
+
+        let route = new_route(handle(), Some(Box::new(|_| panic!("a probe's panic"))));
+        let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };
+        // SAFETY: the call's user data is `st`.
+        unsafe {
+            route_end_trampoline(ErrorCode::NotReady.raw(), (&raw const st).cast_mut().cast())
+        };
+        assert_eq!(reason(&route).as_deref(), Some("panic in `route end handler`"));
+
+        let route = new_route(handle(), None);
+        let cb = Box::into_raw(Box::new(CompletionBox {
+            call_id: route.inner.releases.alloc_id(),
+            fail: Arc::clone(&route.inner.fail),
+            marked: false,
+            on_done: Some(Box::new(|_| panic!("a probe's panic"))),
+        }));
+        // SAFETY: the call's one completion, whose user data is `cb`.
+        unsafe {
+            consumer_complete_trampoline(
+                cb.cast(),
+                LogosResult::OK,
+                std::ptr::null(),
+                0,
+                LogosResponseOwner::EMPTY,
+            );
+        }
+        assert_eq!(reason(&route).as_deref(), Some("panic in `completion handler`"));
     }
 }
