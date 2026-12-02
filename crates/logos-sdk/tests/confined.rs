@@ -3,12 +3,14 @@
 //! [G611, G612].
 
 use logos_sdk::abi::{
-    LOGOS_ASYNC_CALL_ABI_VERSION, LOGOS_ASYNC_PROVIDER_ABI_VERSION, LOGOS_MODULE_INIT_ABI_VERSION,
+    LOGOS_ASYNC_CALL_ABI_VERSION, LOGOS_ASYNC_PROVIDER_ABI_VERSION,
+    LOGOS_INVOCATION_CONTEXT_ABI_VERSION, LOGOS_MODULE_INIT_ABI_VERSION,
     LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION, LogosAsyncCall, LogosAsyncCallVtable,
-    LogosAsyncCallbacks, LogosAsyncOptions, LogosEventHandler, LogosInvocationAccess,
-    LogosInvocationContext, LogosModuleContext, LogosModuleInitInput, LogosProviderInvocation,
-    LogosResponseOwner, LogosResult, LogosRouteHandle, LogosRuntimeControlBinding,
-    LogosRuntimeControlVtable, LogosSubscriptionEndHandler, LogosSubscriptionId,
+    LogosAsyncCallbacks, LogosAsyncOptions, LogosCallerView, LogosEventHandler,
+    LogosInvocationAccess, LogosInvocationContext, LogosInvocationContextVtable,
+    LogosModuleContext, LogosModuleInitInput, LogosProviderInvocation, LogosResponseOwner,
+    LogosResult, LogosRouteHandle, LogosRuntimeControlBinding, LogosRuntimeControlVtable,
+    LogosSubscriptionEndHandler, LogosSubscriptionId,
 };
 use logos_sdk::async_provider::{
     CallTypedFuture, ConfinedHooks, ConfinedModuleInit, ConfinedRuntime, ConfinedServices,
@@ -37,6 +39,12 @@ const HUNG: Duration = Duration::from_secs(10);
 /// the module reaches too. Leaked, so a use after destroy is counted rather than undefined.
 struct Runtime {
     binding: LogosRuntimeControlBinding,
+    /// The context of every invocation.
+    context: LogosInvocationContext,
+    /// The invocation that had the context is over.
+    context_ended: AtomicBool,
+    /// Uses of the context that began or went on after that.
+    late_context_uses: AtomicUsize,
     reports: AtomicUsize,
     /// Handlers that reached a wait.
     waiting: AtomicUsize,
@@ -53,11 +61,18 @@ impl Runtime {
     fn new() -> &'static Runtime {
         let rt = Box::leak(Box::new(Runtime {
             binding: LogosRuntimeControlBinding { vtable: &RC_VTABLE, state: std::ptr::null_mut() },
+            context: LogosInvocationContext {
+                vtable: &CONTEXT_VTABLE,
+                state: std::ptr::null_mut(),
+            },
+            context_ended: AtomicBool::new(false),
+            late_context_uses: AtomicUsize::new(0),
             reports: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             gate: (Mutex::new(false), Condvar::new()),
         }));
         rt.binding.state = (&raw mut *rt).cast();
+        rt.context.state = rt.binding.state;
         rt
     }
 
@@ -212,9 +227,52 @@ static RC_VTABLE: LogosRuntimeControlVtable = LogosRuntimeControlVtable {
     observe_subscription_end: Some(rc_observe),
 };
 
-unsafe extern "C" fn no_current(_: *mut c_void) -> *const LogosInvocationContext {
-    std::ptr::null()
+unsafe extern "C" fn current(state: *mut c_void) -> *const LogosInvocationContext {
+    // SAFETY: the invocation access's state is the test's leaked `Runtime`.
+    unsafe { &raw const (*state.cast::<Runtime>()).context }
 }
+
+/// A context operation. On a lane's thread it waits for the gate.
+unsafe extern "C" fn context_is_cancelled(ctx: *const LogosInvocationContext) -> bool {
+    // SAFETY: the context's state is the test's leaked `Runtime`.
+    let rt = unsafe { &*(*ctx).state.cast::<Runtime>() };
+    if std::thread::current().name().is_some_and(|n| n.starts_with("lcn-lane")) {
+        rt.waiting.fetch_add(1, Ordering::SeqCst);
+        rt.wait_gate();
+    }
+    if rt.context_ended.load(Ordering::SeqCst) {
+        rt.late_context_uses.fetch_add(1, Ordering::SeqCst);
+    }
+    false
+}
+
+unsafe extern "C" fn context_caller(
+    ctx: *const LogosInvocationContext,
+    _: *mut LogosCallerView,
+) -> LogosResult {
+    // SAFETY: as above.
+    unsafe { context_is_cancelled(ctx) };
+    logos_sdk::diag::fail(ErrorCode::NotReady, "no caller")
+}
+
+unsafe extern "C" fn context_publish(
+    ctx: *const LogosInvocationContext,
+    _: *const c_char,
+    _: *const u8,
+    _: usize,
+) -> LogosResult {
+    // SAFETY: as above.
+    unsafe { context_is_cancelled(ctx) };
+    LogosResult::OK
+}
+
+static CONTEXT_VTABLE: LogosInvocationContextVtable = LogosInvocationContextVtable {
+    abi_version: LOGOS_INVOCATION_CONTEXT_ABI_VERSION,
+    struct_size: size_of::<LogosInvocationContextVtable>(),
+    caller: Some(context_caller),
+    is_cancelled: Some(context_is_cancelled),
+    publish: Some(context_publish),
+};
 
 // The module ------------------------------------------------------------------------------------
 
@@ -293,7 +351,7 @@ impl Probe {
         Receive(slot)
     }
 
-    async fn handle(self: Rc<Self>, method: String, _inv: Invocation) -> Answer {
+    async fn handle(self: Rc<Self>, method: String, inv: Invocation) -> Answer {
         let rt = self.runtime;
         match method.as_str() {
             "echo" => Ok(vec![0xA0]),
@@ -307,6 +365,16 @@ impl Probe {
                 self.lane_job("lane_hold", move || {
                     rt.waiting.fetch_add(1, Ordering::SeqCst);
                     rt.wait_gate();
+                    Ok(vec![0xA0])
+                })
+                .await
+            }
+            "lane_context" => {
+                self.lane_job("lane_context", move || {
+                    inv.is_cancelled();
+                    let after = inv.publish_scoped_encoded(c"probe.tick_event", &[0xA0]);
+                    assert_eq!(after.unwrap_err().code(), ErrorCode::NotReady);
+                    rt.waiting.fetch_add(1, Ordering::SeqCst);
                     Ok(vec![0xA0])
                 })
                 .await
@@ -397,7 +465,7 @@ impl Instance {
             configuration_cbor_len: 0,
             invocation_access: LogosInvocationAccess {
                 state: runtime.binding.state,
-                current: Some(no_current),
+                current: Some(current),
             },
         };
         let mut ctx: *mut LogosModuleContext = std::ptr::null_mut();
@@ -508,16 +576,19 @@ unsafe extern "C" fn deferred_release(inv: *mut LogosProviderInvocation) {
 
 impl Instance {
     /// `_MODULE_async_api.submit`: the receiver gets the completion's result.
-    fn submit(&self, method: &'static CStr) -> mpsc::Receiver<(ErrorCode, String)> {
+    fn submit(
+        &self,
+        method: &'static CStr,
+    ) -> (mpsc::Receiver<(ErrorCode, String)>, &'static Deferred) {
         let (tx, rx) = mpsc::channel();
-        let d = Box::leak(Box::new(Deferred {
+        let d = Box::into_raw(Box::new(Deferred {
             raw: LogosProviderInvocation {
                 abi_version: LOGOS_ASYNC_PROVIDER_ABI_VERSION,
                 struct_size: size_of::<LogosProviderInvocation>(),
                 method: method.as_ptr(),
                 params_cbor: std::ptr::null(),
                 params_cbor_len: 0,
-                context: std::ptr::null(),
+                context: &self.runtime.context,
                 complete: Some(deferred_complete),
                 execution_release: Some(deferred_release),
             },
@@ -525,8 +596,10 @@ impl Instance {
             released: AtomicBool::new(false),
         }));
         // SAFETY: the instance is live and the invocation is leaked.
-        unsafe { (H::ASYNC_API.submit.unwrap())(self.ctx, (&raw mut *d).cast()) };
-        rx
+        unsafe {
+            (H::ASYNC_API.submit.unwrap())(self.ctx, d.cast());
+            (rx, &*d)
+        }
     }
 }
 
@@ -539,7 +612,7 @@ fn a_panic_answers_every_call_in_flight() {
     let inst = Instance::new();
     let dispatch = inst.spawn(|i| i.dispatch("hold"));
     let typed = inst.spawn(|i| i.call(0));
-    let deferred = inst.submit(c"hold");
+    let (deferred, _) = inst.submit(c"hold");
     inst.runtime.wait_for_waiting(3);
 
     let failed = inst.dispatch("panic");
@@ -563,7 +636,7 @@ fn a_lane_panic_answers_its_own_call() {
         let other = inst.spawn(|i| i.dispatch("hold"));
         inst.runtime.wait_for_waiting(1);
         let own = if deferred {
-            inst.submit(c"lane_panic")
+            inst.submit(c"lane_panic").0
         } else {
             inst.spawn(|i| i.dispatch("lane_panic"))
         };
@@ -594,4 +667,41 @@ fn a_call_with_a_running_lane_job_is_answered() {
         within(&held, "a call with a running lane job"),
         (ErrorCode::Module, FAILED_MESSAGE.to_owned())
     );
+}
+
+/// [SPEC INTERFACE §2.9.2, §2.9.3] A call answered while its lane job runs: the job's use of the
+/// invocation context in progress ends first, and the job begins no other.
+#[test]
+fn a_context_is_not_used_after_its_call() {
+    let inst = Instance::new();
+    let held = inst.spawn(|i| {
+        let r = i.dispatch("lane_context");
+        i.runtime.context_ended.store(true, Ordering::SeqCst);
+        r
+    });
+    inst.runtime.wait_for_waiting(1);
+    assert_eq!(inst.dispatch("panic").0, ErrorCode::Module);
+    assert!(
+        held.recv_timeout(Duration::from_millis(100)).is_err(),
+        "the call returned while the Runtime was still in a use of its context"
+    );
+    inst.runtime.open_gate();
+    assert_eq!(within(&held, "the call"), (ErrorCode::Module, FAILED_MESSAGE.to_owned()));
+    inst.runtime.wait_for_waiting(2);
+    assert_eq!(inst.runtime.late_context_uses.load(Ordering::SeqCst), 0);
+}
+
+/// [SPEC INTERFACE §2.9.2] A deferred invocation's ownership is released once no thread of the
+/// module uses its context.
+#[test]
+fn a_deferred_context_is_released_after_its_last_use() {
+    let inst = Instance::new();
+    let (held, deferred) = inst.submit(c"lane_context");
+    inst.runtime.wait_for_waiting(1);
+    assert_eq!(inst.dispatch("panic").0, ErrorCode::Module);
+    assert_eq!(within(&held, "the invocation"), (ErrorCode::Module, FAILED_MESSAGE.to_owned()));
+    assert!(!deferred.released.load(Ordering::SeqCst), "released during a use of its context");
+    inst.runtime.open_gate();
+    inst.runtime.wait_for_waiting(2);
+    assert!(deferred.released.load(Ordering::SeqCst), "never released");
 }

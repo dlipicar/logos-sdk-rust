@@ -88,8 +88,42 @@ struct InvocationInner {
     cancelled: AtomicBool,
     teardown_cancelled: AtomicBool,
     completed: AtomicBool,
+    uses: Mutex<ContextUses>,
+    uses_ended: Condvar,
     cancel_state: Mutex<CancelState>,
     outstanding: Option<Arc<OutstandingInvocations>>,
+}
+
+/// The uses of an invocation's context in progress, on any of the module's threads. The context
+/// is the Runtime's: no use may begin once the entry returned or execution ownership was released
+/// [SPEC INTERFACE §2.9.2, §2.9.3].
+#[derive(Debug, Default)]
+struct ContextUses {
+    active: usize,
+    /// No further use begins.
+    ended: bool,
+    /// `execution_release` is due once the last use ends.
+    release_owed: bool,
+}
+
+/// One use of the context, ended when dropped.
+struct ContextUse<'a>(&'a Invocation);
+
+impl Drop for ContextUse<'_> {
+    fn drop(&mut self) {
+        let inner = &self.0.inner;
+        let release = {
+            let mut g = inner.uses.lock().unwrap_or_else(|p| p.into_inner());
+            g.active -= 1;
+            if g.active == 0 {
+                inner.uses_ended.notify_all();
+            }
+            g.active == 0 && std::mem::take(&mut g.release_owed)
+        };
+        if release {
+            self.0.release_execution();
+        }
+    }
 }
 
 struct CancelState {
@@ -132,6 +166,8 @@ impl Invocation {
                 cancelled: AtomicBool::new(initial_cancelled),
                 teardown_cancelled: AtomicBool::new(false),
                 completed: AtomicBool::new(false),
+                uses: Mutex::default(),
+                uses_ended: Condvar::new(),
                 cancel_state: Mutex::new(CancelState { wakers: Vec::new(), cancel_hook: None }),
                 outstanding: None,
             }),
@@ -163,15 +199,36 @@ impl Invocation {
                 cancelled: AtomicBool::new(initial_cancelled),
                 teardown_cancelled: AtomicBool::new(false),
                 completed: AtomicBool::new(false),
+                uses: Mutex::default(),
+                uses_ended: Condvar::new(),
                 cancel_state: Mutex::new(CancelState { wakers: Vec::new(), cancel_hook: None }),
                 outstanding: Some(outstanding),
             }),
         }
     }
 
-    /// Marks the invocation's sync context finished so late queries see it as no longer active.
+    /// Ends the use of a synchronous entry's context before the entry returns: waits for the uses
+    /// in progress on the module's other threads, and refuses new ones.
     pub fn mark_sync_done(&self) {
         self.inner.completed.store(true, Ordering::SeqCst);
+        let mut g = self.inner.uses.lock().unwrap_or_else(|p| p.into_inner());
+        g.ended = true;
+        while g.active > 0 {
+            g = self.inner.uses_ended.wait(g).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    /// Begins a use of the context; `None` without one, or once its use has ended.
+    fn use_context(&self) -> Option<(*const LogosInvocationContext, ContextUse<'_>)> {
+        if self.inner.completed.load(Ordering::SeqCst) || self.inner.context == 0 {
+            return None;
+        }
+        let mut g = self.inner.uses.lock().unwrap_or_else(|p| p.into_inner());
+        if g.ended {
+            return None;
+        }
+        g.active += 1;
+        Some((self.inner.context as *const LogosInvocationContext, ContextUse(self)))
     }
 
     /// Whether this invocation has been cancelled by the Runtime or by module teardown.
@@ -179,11 +236,10 @@ impl Invocation {
         if self.inner.cancelled.load(Ordering::SeqCst) {
             return true;
         }
-        if self.inner.completed.load(Ordering::SeqCst) || self.inner.context == 0 {
+        let Some((ctx, _use)) = self.use_context() else {
             return false;
-        }
-        let ctx = self.inner.context as *const LogosInvocationContext;
-        // SAFETY: `ctx` stays valid until `completed` flips before `execution_release`.
+        };
+        // SAFETY: `ctx` stays valid while the use lasts.
         if unsafe { query_context_cancelled(ctx) } {
             self.inner.cancelled.store(true, Ordering::SeqCst);
             return true;
@@ -266,11 +322,10 @@ impl Invocation {
 
     /// [SPEC INTERFACE §2.9.3] Returns the authenticated caller of this invocation.
     pub fn caller(&self) -> Result<Caller, Failure> {
-        if self.inner.completed.load(Ordering::SeqCst) || self.inner.context == 0 {
+        let Some((ctx, _use)) = self.use_context() else {
             return Err(Failure::new(ErrorCode::NotReady, "no active invocation context"));
-        }
-        let ctx = self.inner.context as *const LogosInvocationContext;
-        // SAFETY: `ctx` stays valid while `!completed`.
+        };
+        // SAFETY: `ctx` stays valid while the use lasts, and so does what `caller` returns.
         unsafe { check_invocation_context(ctx)? };
         let mut view = LogosCallerView {
             kind: 0,
@@ -291,14 +346,13 @@ impl Invocation {
 
     /// [SPEC INTERFACE §2.9.3] Publishes a pre-encoded CBOR event in this invocation's scope.
     pub fn publish_scoped_encoded(&self, event_id: &CStr, data: &[u8]) -> Result<(), Failure> {
-        if self.inner.completed.load(Ordering::SeqCst) || self.inner.context == 0 {
+        let Some((ctx, _use)) = self.use_context() else {
             return Err(Failure::new(ErrorCode::NotReady, "no active invocation context"));
-        }
+        };
         if data.is_empty() {
             return Err(Failure::module("an event payload is one CBOR map"));
         }
-        let ctx = self.inner.context as *const LogosInvocationContext;
-        // SAFETY: `ctx` stays valid while `!completed`.
+        // SAFETY: `ctx` stays valid while the use lasts.
         unsafe { check_invocation_context(ctx)? };
         // SAFETY: `ctx` and `vtable.publish` were validated above.
         let r = unsafe {
@@ -464,7 +518,7 @@ impl Invocation {
             table.unregister(self.inner.raw_inv);
         }
         // SAFETY: `raw` passed `check_provider_invocation` and `completed` guarantees exact-once.
-        let (complete_fn, release_fn) = unsafe { ((*raw).complete, (*raw).execution_release) };
+        let complete_fn = unsafe { (*raw).complete };
         if let Some(complete) = complete_fn {
             let _ = panic::catch(|| {
                 // SAFETY: `raw`, `res`, `resp_ptr`, `owner` obey INTERFACE §2.9.2.
@@ -475,7 +529,23 @@ impl Invocation {
             // SAFETY: `owner` was created by our `CallArena` and has not been cleared.
             unsafe { o.clear() };
         }
-        if let Some(release) = release_fn {
+        // A thread still inside a use of the context releases when the use ends.
+        let release_now = {
+            let mut g = self.inner.uses.lock().unwrap_or_else(|p| p.into_inner());
+            g.ended = true;
+            g.release_owed = g.active > 0;
+            !g.release_owed
+        };
+        if release_now {
+            self.release_execution();
+        }
+    }
+
+    /// `execution_release`: called once, after `complete` and the last use of the context.
+    fn release_execution(&self) {
+        let raw = self.inner.raw_inv as *mut LogosProviderInvocation;
+        // SAFETY: `raw` passed `check_provider_invocation` and is not released yet.
+        if let Some(release) = unsafe { (*raw).execution_release } {
             let _ = panic::catch(|| {
                 // SAFETY: `execution_release` runs once after `complete` (INTERFACE §2.9.2).
                 unsafe { release(raw) };
