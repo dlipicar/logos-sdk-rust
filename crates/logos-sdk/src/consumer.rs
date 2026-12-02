@@ -865,6 +865,9 @@ impl Route {
     ///
     /// Refused with `ErrorCode::NotReady` if called from inside this route's own handler OR from
     /// a confined module thread (stepSDK-plan §3.3).
+    ///
+    /// The response is a copy the caller owns: a marked one is the caller's to wipe, as
+    /// [`call_typed`](Route::call_typed) does [SPEC INTERFACE §1.4.1].
     pub fn call_raw(&self, method: &str, params: &[u8]) -> Result<Vec<u8>, Failure> {
         self.check_usable()?;
         if is_on_any_module_thread() {

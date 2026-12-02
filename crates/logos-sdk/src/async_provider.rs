@@ -22,7 +22,7 @@ use crate::provider::{
 };
 use crate::report::{self, HandoffFn, ReleaseSet};
 use crate::service::ServiceThread;
-use crate::wipe::Wipe;
+use crate::wipe::{Sensitive, Wipe};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::future::Future;
@@ -1043,8 +1043,11 @@ pub struct ConfinedModuleInit {
     pub configuration_revision: Option<u64>,
 }
 
+/// A dispatched call's response, and whether it is marked.
+type Dispatched = Result<(Vec<u8>, bool), Failure>;
+
 /// Boxed future returned by [`ConfinedRuntime::dispatch_async`].
-pub type DispatchFuture = Pin<Box<dyn Future<Output = Result<(Vec<u8>, bool), Failure>> + 'static>>;
+pub type DispatchFuture = Pin<Box<dyn Future<Output = Dispatched> + 'static>>;
 
 /// Boxed future returned by [`ConfinedRuntime::call_typed`].
 pub type CallTypedFuture = Pin<Box<dyn Future<Output = LogosResult> + 'static>>;
@@ -1168,15 +1171,17 @@ impl<R: ConfinedRuntime> ConfinedHooks<R> {
             ));
             return;
         };
+        // The method, and so whether its request is marked, is the generated code's to know: the
+        // SDK wipes its copy of any request it does not hand over [SPEC INTERFACE §1.4.1].
         // SAFETY: `invocation` passed `check_provider_invocation` (`params_cbor_len > 0` => non-null).
-        let params = unsafe {
+        let params = Sensitive::new(unsafe {
             let len = (*invocation).params_cbor_len;
             if len == 0 {
                 Vec::new()
             } else {
                 std::slice::from_raw_parts((*invocation).params_cbor, len).to_vec()
             }
-        };
+        });
 
         let inst_addr = module as usize;
         let inv_for_post = inv.clone();
@@ -1207,6 +1212,7 @@ impl<R: ConfinedRuntime> ConfinedHooks<R> {
             };
             let method_for_panic = method.clone();
             let services = ConfinedServices { inner: Arc::clone(&inst.shared) };
+            let params = params.into_inner();
             let fut = match panic::catch(|| R::dispatch_async(m, method, params, inv_for_post)) {
                 Ok(f) => f,
                 Err(panic::Panicked) => {
@@ -1215,20 +1221,22 @@ impl<R: ConfinedRuntime> ConfinedHooks<R> {
                     return;
                 }
             };
-            let finish = Box::new(move |outcome| match outcome {
-                Ok(Ok((bytes, sensitive))) => {
-                    if guard.fail_state.is_failed() {
-                        guard.invocation().complete_err(Failure::module(panic::FAILED_MESSAGE));
-                    } else {
-                        guard.invocation().complete_ok(bytes, sensitive);
+            let finish =
+                Box::new(move |outcome: Result<Dispatched, panic::Panicked>| match outcome {
+                    Ok(Ok((mut bytes, sensitive))) => {
+                        if guard.fail_state.is_failed() {
+                            bytes.wipe();
+                            guard.invocation().complete_err(Failure::module(panic::FAILED_MESSAGE));
+                        } else {
+                            guard.invocation().complete_ok(bytes, sensitive);
+                        }
                     }
-                }
-                Ok(Err(f)) => guard.invocation().complete_err(f),
-                Err(panic::Panicked) => {
-                    let f = services.record_panic(&method_for_panic);
-                    guard.invocation().complete_err(f);
-                }
-            });
+                    Ok(Err(f)) => guard.invocation().complete_err(f),
+                    Err(panic::Panicked) => {
+                        let f = services.record_panic(&method_for_panic);
+                        guard.invocation().complete_err(f);
+                    }
+                });
             spawn_local(EntryTask {
                 handler: Some(CatchUnwindFuture { inner: fut }),
                 finish: Some(finish),
@@ -1568,12 +1576,13 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         let Ok(method_str) = unsafe { CStr::from_ptr(method) }.to_str().map(str::to_owned) else {
             return diag::fail(ErrorCode::InvalidParams, "dispatch: method is not UTF-8");
         };
-        let params_vec = if params_len == 0 {
+        // Wiped unless it is handed over, as in `async_submit`.
+        let params_copy = Sensitive::new(if params_len == 0 {
             Vec::new()
         } else {
             // SAFETY: `params` has `params_len` readable bytes.
             unsafe { std::slice::from_raw_parts(params, params_len) }.to_vec()
-        };
+        });
 
         let services = ConfinedServices { inner: Arc::clone(&inst.shared) };
         let sync_ctx = services.current_sync_invocation();
@@ -1595,18 +1604,20 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
             };
             let method_for_panic = method_str.clone();
             let services = ConfinedServices { inner: Arc::clone(&inst.shared) };
-            let fut =
-                match panic::catch(|| R::dispatch_async(m, method_str, params_vec, inv_for_post)) {
-                    Ok(f) => f,
-                    Err(panic::Panicked) => {
-                        reply.answer(Err(services.record_panic(&method_for_panic)));
-                        return;
-                    }
-                };
+            let params = params_copy.into_inner();
+            let fut = match panic::catch(|| R::dispatch_async(m, method_str, params, inv_for_post))
+            {
+                Ok(f) => f,
+                Err(panic::Panicked) => {
+                    reply.answer(Err(services.record_panic(&method_for_panic)));
+                    return;
+                }
+            };
             let fail_state = Arc::clone(&inst.shared.fail_state);
-            let finish = Box::new(move |outcome| {
+            let finish = Box::new(move |outcome: Result<Dispatched, panic::Panicked>| {
                 reply.answer(match outcome {
-                    Ok(Ok(_)) if fail_state.is_failed() => {
+                    Ok(Ok((mut bytes, _))) if fail_state.is_failed() => {
+                        bytes.wipe();
                         Err(Failure::module(panic::FAILED_MESSAGE))
                     }
                     Ok(r) => r,
