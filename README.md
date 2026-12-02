@@ -7,34 +7,59 @@ Licensed under either of MIT (`LICENSE-MIT`) or Apache 2.0 (`LICENSE-APACHE-v2`)
 
 ## Status
 
-R1 and R2 of `tier5-plans/stepSDK-plan.md` §7.1: the runtime pieces a rendered module stands on,
-and `logos-sdk-gen`, the renderer from a binding description to Rust types, codec, validators and
-export lists. No provider or consumer surface yet (R3 to R5). What each covers, and what each
-check shows, is in [`docs/R1.md`](docs/R1.md) and [`docs/R2.md`](docs/R2.md).
+What a module author uses, described in [`docs/MODULE-KIT.md`](docs/MODULE-KIT.md):
+
+- `logos-sdk-gen` renders a binding description to Rust types, codec, validators, provider, client
+  and export lists.
+- Providers run in shared mode (handlers on the calling thread) or confined mode (one module thread,
+  `async` handlers, blocking lanes, `_MODULE_async_api`).
+- Consumers open routes and call them, synchronously or not, and subscribe to events.
+- `lib.mkLogosRustModule` builds and checks a module in its own flake.
+
+The steps are those of `tier5-plans/stepSDK-plan.md` §7.1. [`docs/R1.md`](docs/R1.md) and
+[`docs/R2.md`](docs/R2.md) are the records of the first two, the runtime pieces and the renderer, as
+they were then.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/logos-sdk` | the SDK's runtime: `abi` (the `logos_types.h` mirror), `cbor`, `failure`, `diag`, `alloc`, `arena`, `wipe`, `panic`; what rendered code stands on: `schema` (the validator), `typed` (the codec traits, bounded strings), `common` (the common types, rendered). No dependency beyond `std` |
+| `crates/logos-sdk` | the SDK's runtime: `abi` (the `logos_types.h` mirror), `cbor`, `failure`, `diag`, `alloc`, `arena`, `wipe`, `panic`; what rendered code stands on: `schema` (the validator), `typed` (the codec traits, bounded strings), `convert`, `module`, `common` and `runtime_control` (rendered types); the providers: `provider` (shared mode), `async_provider` (confined mode), `executor`, `lanes`, `service`, `report` (`report_failure`, prepared calls' releases); the consumer: `consumer`. No dependency beyond `std` |
 | `crates/logos-sdk-gen` | the renderer, with its generated description reader |
+| `crates/logos-sdk/tests` | instances of both modes entered through their ABI hooks, against a mock Runtime |
+| `tests/modules` | the test modules, each a `cdylib` |
+| `tests/hosted` | the end-to-end run of those modules and the Nim ones under `logosd` |
 | `tests/goldens`, `tests/goldens-2021`, `tests/sdk-path`, `tests/sdk-reexport` | the renderer's output for every packaged description, compiled in both editions and under `--sdk-path` |
-| `tools/sdk-checks` | the checks that need inputs from outside the crates: the C layout probes, core's oracle vectors, the decoder and validator differential runs |
-| `tests/abi-probe`, `tests/c/abi_host.c` | a test library with C entries over the runtime, and the C host that drives it through core's header |
-| `nix/cbor_verdicts.nim`, `nix/desc_tools.nim` | the Nim kit's side of the differential runs and the contract headers, built inside core's own `lcn-gen` derivation |
+| `tools/sdk-checks` | the checks that need inputs from outside the crates: the C layout probes, logos-sdk-common's oracle vectors, the decoder and validator differential runs |
+| `tools/logos-module-check.py`, `tools/logos-rust-lint.py` | the checks of a built module and of an author's sources (stepSDK-plan §4.4, §3.7) |
+| `tests/abi-probe`, `tests/c` | a test library with C entries over the runtime, and the C hosts that drive it and a module's exports through `logos_types.h` |
+| `nix/mkLogosRustModule.nix`, `template` | the packaging helper, and a module to start from |
+| `nix/cbor_verdicts.nim`, `nix/desc_tools.nim` | the Nim side of the differential runs and the contract headers, built inside logos-sdk-common's `lcn-common` derivation |
 
 ## Building and checking
 
 Everything is built through the flake: Rust 1.100.0 and the MSRV 1.85 from rust-overlay, nixpkgs
-from core's input, cargo offline with the committed `Cargo.lock`.
+from logos-sdk-common's input, cargo offline with the committed `Cargo.lock`.
 
 ```bash
 nix flake check
 ```
 
-Each check is also an attribute, for example `nix build '.#checks.x86_64-linux."test-1.85.0"'`.
-Core comes in as `logos-core-nim` at SDK-1's `159ee44`; on another machine pass its clone with
-`--override-input logos-core-nim 'git+file:///path/to/logos-core-nim?rev=159ee4446c915bfdc34c2f9f39e761c2a8fd6c77'`.
+Each check is also an attribute, for example `nix build '.#checks.x86_64-linux."test-1.85.0"'`:
+
+| Check | What it runs |
+|---|---|
+| `test-*` | the workspace's build and tests |
+| `fmt`, `clippy`, `rustLint` | the formatting and the lints; `logos-rust-lint` on the template |
+| `goldensCurrent` | the committed rendered files against a fresh rendering |
+| `layout-*`, `golden-layout-*`, `abi-host-*`, `exports-*` | layouts and exports against the C compiler and the C hosts |
+| `oracle`, `differential`, `validators` | the codec and the validators against logos-sdk-common's vectors and code |
+| `conform-*`, `module-check-*` | `lcn-conform` and `logos-module-check` on the test modules |
+| `hosted` | the test modules under `logosd` |
+
+Those with a `*` run on Rust 1.100.0 and on 1.85.0. The inputs are `logos-sdk-common`,
+`logos-sdk-nim` (the Nim modules of the hosted run) and `logosd-nim` (the daemon), from GitHub's
+`logos-co`, at the revisions in `flake.lock`.
 
 To render a description:
 

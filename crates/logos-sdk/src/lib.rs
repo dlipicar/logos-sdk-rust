@@ -18,7 +18,12 @@
 //! - [`common`]: the common schema's types, rendered from `logos_common.lcnbd`;
 //! - [`module`]: what a rendered module file's exported symbols forward to.
 //!
-//! The provider (R3, R4) and the consumer (R5) come later.
+//! The later steps add the module's two sides (`docs/MODULE-KIT.md`):
+//!
+//! - [`provider`]: shared mode's provider, and what both modes check of the ABI;
+//! - [`async_provider`], [`executor`] and [`lanes`]: confined mode's;
+//! - [`service`] and [`report`]: handed-off releases, and the report of a failure;
+//! - [`consumer`] and [`runtime_control`]: routes, prepared calls and subscriptions.
 //!
 //! The SDK depends on nothing but `std` [IMPL]. Its own code needs `unsafe` at the ABI; a
 //! module's code does not (G621).
