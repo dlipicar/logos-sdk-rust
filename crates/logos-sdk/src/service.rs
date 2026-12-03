@@ -11,12 +11,42 @@ use std::mem::ManuallyDrop;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{JoinHandle, ThreadId};
 
+/// The callbacks a thread is inside, by the id of what each is for, the innermost last. No destructor, which
+/// a Runtime's thread would have to run in this library at its end: the last [`leave`](Marks::leave) frees it.
+pub(crate) struct Marks(RefCell<ManuallyDrop<Vec<u64>>>);
+
+impl Marks {
+    pub(crate) const fn new() -> Self {
+        Marks(RefCell::new(ManuallyDrop::new(Vec::new())))
+    }
+
+    pub(crate) fn enter(&self, id: u64) {
+        self.0.borrow_mut().push(id);
+    }
+
+    pub(crate) fn leave(&self, id: u64) {
+        let mut ids = self.0.borrow_mut();
+        if let Some(i) = ids.iter().rposition(|i| *i == id) {
+            ids.remove(i);
+        }
+        if ids.is_empty() {
+            ids.shrink_to_fit();
+        }
+    }
+
+    pub(crate) fn has(&self, id: u64) -> bool {
+        self.0.borrow().contains(&id)
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        !self.0.borrow().is_empty()
+    }
+}
+
 thread_local! {
-    /// The prepared calls whose completion callbacks this thread is inside, the innermost last: none of
-    /// them may be released here (IF l.2043). No destructor, which a Runtime's thread would have to run in
-    /// this library at its end: the last guard frees it.
-    static ACTIVE_COMPLETIONS: RefCell<ManuallyDrop<Vec<u64>>> =
-        const { RefCell::new(ManuallyDrop::new(Vec::new())) };
+    /// The prepared calls whose completion callbacks this thread is inside: none of them may be released
+    /// here (IF l.2043).
+    static ACTIVE_COMPLETIONS: Marks = const { Marks::new() };
 
     /// Nesting depth of Runtime Control subscription-end callbacks on this thread. While > 0,
     /// `report_failure` must be deferred to the service thread (IF l.1480; Fable S10).
@@ -32,33 +62,25 @@ pub struct CompletionGuard {
 impl CompletionGuard {
     /// Marks `id` as the active completion callback on this thread. The ones it runs inside stay marked.
     pub fn enter(id: u64) -> Self {
-        ACTIVE_COMPLETIONS.with(|c| c.borrow_mut().push(id));
+        ACTIVE_COMPLETIONS.with(|c| c.enter(id));
         CompletionGuard { id }
     }
 }
 
 impl Drop for CompletionGuard {
     fn drop(&mut self) {
-        ACTIVE_COMPLETIONS.with(|c| {
-            let mut active = c.borrow_mut();
-            if let Some(i) = active.iter().rposition(|id| *id == self.id) {
-                active.remove(i);
-            }
-            if active.is_empty() {
-                active.shrink_to_fit();
-            }
-        });
+        ACTIVE_COMPLETIONS.with(|c| c.leave(self.id));
     }
 }
 
 /// Returns `true` if the current thread is inside the completion callback for `id`.
 pub fn is_in_completion(id: u64) -> bool {
-    id != 0 && ACTIVE_COMPLETIONS.with(|c| c.borrow().contains(&id))
+    ACTIVE_COMPLETIONS.with(|c| c.has(id))
 }
 
 /// Whether the current thread is inside any prepared call's completion callback.
 pub(crate) fn is_in_any_completion() -> bool {
-    ACTIVE_COMPLETIONS.with(|c| !c.borrow().is_empty())
+    ACTIVE_COMPLETIONS.with(Marks::any)
 }
 
 /// Marks the current thread as inside a Runtime Control end callback, until dropped (Fable S10).

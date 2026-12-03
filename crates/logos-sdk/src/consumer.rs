@@ -25,7 +25,8 @@ use crate::runtime_control::logos::runtime_control::{
 };
 use crate::schema;
 use crate::service::{
-    CompletionGuard, ServiceThread, is_in_any_completion, is_in_completion, is_in_rc_end_callback,
+    CompletionGuard, Marks, ServiceThread, is_in_any_completion, is_in_completion,
+    is_in_rc_end_callback,
 };
 use crate::threads::{self, Worker};
 use crate::typed::{self, BoundedText, Typed};
@@ -49,48 +50,47 @@ static NEXT_REQ_KEY: AtomicU64 = AtomicU64::new(1);
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    /// Non-zero when this thread is executing a route's event handler or end callback
-    /// (handler-rule check, IF l.1934-1940).
-    static ACTIVE_ROUTE_ID: Cell<u64> = const { Cell::new(0) };
+    /// The routes whose event handlers or end callbacks this thread is inside (IF l.1934-1940).
+    static ACTIVE_ROUTES: Marks = const { Marks::new() };
 
     /// The subscription whose handler this thread is executing, which may unsubscribe it (IF
-    /// l.1934-1940), or null. Only its address says which one it is: identifiers are the Runtime's,
+    /// l.1934-1940), or null: the innermost handler's alone. Only its address says which one it is: identifiers are the Runtime's,
     /// any value is one, and two routes may have equal ones.
     static ACTIVE_SUB: Cell<*const SubShared> = const { Cell::new(std::ptr::null()) };
 }
 
 struct RouteCallbackGuard {
-    prev_route: u64,
+    route_id: u64,
     prev_sub: *const SubShared,
 }
 
 impl RouteCallbackGuard {
     /// The route's end handler.
     fn enter(route_id: u64) -> Self {
-        Self::replace(route_id, std::ptr::null())
+        Self::mark(route_id, std::ptr::null())
     }
 
     /// One of the subscription's handlers.
     fn enter_subscription(sub: &SubShared) -> Self {
-        Self::replace(sub.route_id, sub)
+        Self::mark(sub.route_id, sub)
     }
 
-    fn replace(route_id: u64, sub: *const SubShared) -> Self {
-        let prev_route = ACTIVE_ROUTE_ID.with(|c| c.replace(route_id));
+    fn mark(route_id: u64, sub: *const SubShared) -> Self {
+        ACTIVE_ROUTES.with(|c| c.enter(route_id));
         let prev_sub = ACTIVE_SUB.with(|c| c.replace(sub));
-        RouteCallbackGuard { prev_route, prev_sub }
+        RouteCallbackGuard { route_id, prev_sub }
     }
 }
 
 impl Drop for RouteCallbackGuard {
     fn drop(&mut self) {
-        ACTIVE_ROUTE_ID.with(|c| c.set(self.prev_route));
+        ACTIVE_ROUTES.with(|c| c.leave(self.route_id));
         ACTIVE_SUB.with(|c| c.set(self.prev_sub));
     }
 }
 
 fn is_in_route_handler(route_id: u64) -> bool {
-    route_id != 0 && ACTIVE_ROUTE_ID.with(|c| c.get() == route_id)
+    ACTIVE_ROUTES.with(|c| c.has(route_id))
 }
 
 fn fresh_request_key() -> BoundedText<1, 128> {
@@ -1591,9 +1591,7 @@ impl RouteSet {
     /// belongs to is not asked: the first close has taken the routes by then, and `destroy` never runs
     /// inside one.
     fn may_be_waited_for(&self) -> bool {
-        ACTIVE_ROUTE_ID.with(|c| c.get() != 0)
-            || is_in_any_completion()
-            || self.service.is_current()
+        ACTIVE_ROUTES.with(Marks::any) || is_in_any_completion() || self.service.is_current()
     }
 
     #[cfg(test)]
@@ -2592,6 +2590,37 @@ mod tests {
         assert_eq!(other.unsubscribe(), Ok(()));
         assert_eq!(m.operations.load(Ordering::SeqCst), 4);
         subs.lock().unwrap().clear();
+    }
+
+    /// [SPEC INTERFACE l.1934-1940] A handler is still running while another route's end handler runs inside
+    /// it: its own route is refused there too, and after it.
+    #[test]
+    fn a_nested_handler_hides_no_route() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let outer: Arc<std::sync::OnceLock<Route>> = Arc::default();
+        let o = Arc::clone(&outer);
+        let calls = move || {
+            let answer = o.get().unwrap().call_raw("ping", &[0xA0]);
+            tx.send(answer.map_err(|f| f.code())).unwrap();
+        };
+        let in_end = calls.clone();
+        let nested = new_route(mock_handle(|| {}).0, Some(Box::new(move |_| in_end())));
+        let st = RouteCbState { route_id: nested.inner.id, inner: Arc::downgrade(&nested.inner) };
+        let on_event: EventCallback = Box::new(move |_| {
+            // SAFETY: the call's user data is `st`.
+            unsafe {
+                route_end_trampoline(ErrorCode::NotReady.raw(), (&raw const st).cast_mut().cast());
+            }
+            calls();
+        });
+        let (route, _) = mock_route(|| {});
+        outer.set(route.clone()).unwrap();
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        sub.inner.push_event(vec![0xA0]);
+        assert_eq!(rx.recv_timeout(HUNG), Ok(Err(ErrorCode::NotReady)), "in the nested handler");
+        assert_eq!(rx.recv_timeout(HUNG), Ok(Err(ErrorCode::NotReady)), "after it");
+        sub.unsubscribe().unwrap();
+        assert_eq!(route.call_raw("ping", &[0xA0]), Ok(vec![0xA0]));
     }
 
     /// [SPEC INTERFACE §2.5] `subscribe` writes "an identifier scoped to that route": 0 is one, and
