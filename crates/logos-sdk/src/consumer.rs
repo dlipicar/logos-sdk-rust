@@ -35,7 +35,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::{JoinHandle, ThreadId};
 
@@ -484,6 +484,27 @@ struct SubQueue {
     overflowed: bool,
     runtime_end: Option<ErrorCode>,
     closed: bool,
+    unsubscription: Unsubscription,
+}
+
+impl SubQueue {
+    /// Takes no event any more, and drops those that wait (IF l.1408). No event is marked [SPEC INTERFACE
+    /// §1.2.1], so none is wiped.
+    fn close(&mut self) {
+        self.closed = true;
+        self.events.clear();
+    }
+}
+
+/// How far the subscription's unsubscription at the Runtime is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsubscription {
+    /// None was made, or the last one failed.
+    Open,
+    /// One waits for the Runtime's answer. No other begins.
+    Running,
+    /// The Runtime answered OK.
+    Done,
 }
 
 struct SubShared {
@@ -495,7 +516,6 @@ struct SubShared {
     deliver: Deliver,
     on_end: Mutex<Option<SubscriptionEndCallback>>,
     end_fired: AtomicBool,
-    unsubscribed: AtomicBool,
     queue: Mutex<SubQueue>,
     cv: Condvar,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -511,31 +531,104 @@ impl SubShared {
         ACTIVE_SUB.with(|c| std::ptr::eq(c.get(), self))
     }
 
-    /// Unsubscribes at the Runtime, once, if it has the subscription. `None` when that was done, or
-    /// begun, before.
-    fn unsubscribe_at_runtime(&self) -> Option<Result<(), Failure>> {
-        let admitted = self.queue.lock().unwrap_or_else(|p| p.into_inner()).admitted;
-        if self.unsubscribed.swap(true, Ordering::SeqCst) {
-            return None;
-        }
-        let route = self.route_weak.upgrade().filter(|_| admitted);
-        Some(route.map_or(Ok(()), |route| route.raw_unsubscribe(self.id())))
+    fn lock_queue(&self) -> MutexGuard<'_, SubQueue> {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Ends the subscription at an event that does not decode: it cannot be delivered, and neither
-    /// may those behind it (IF l.1472). Not after the author's own unsubscription.
+    /// Asks the Runtime to unsubscribe, after the caller made the state `Running`. The subscription closes
+    /// when the answer is OK. After a failure the next unsubscription asks again.
+    fn ask_runtime(&self) -> Result<(), Failure> {
+        let route = self.route_weak.upgrade();
+        let answer = route.map_or(Ok(()), |route| route.raw_unsubscribe(self.id()));
+        let mut g = self.lock_queue();
+        g.unsubscription = Unsubscription::Open;
+        if answer.is_ok() {
+            g.unsubscription = Unsubscription::Done;
+            g.close();
+        }
+        self.cv.notify_all();
+        answer
+    }
+
+    /// The author's unsubscription. Until the Runtime answered OK the subscription is the author's, and
+    /// the SDK promises them that it loses no event without an end [IMPL]: nothing changes before that.
+    fn unsubscribe(&self) -> Result<(), Failure> {
+        let asks = {
+            let mut g = self.lock_queue();
+            match g.unsubscription {
+                Unsubscription::Running => {
+                    return Err(Failure::new(
+                        ErrorCode::NotReady,
+                        "another unsubscription of this subscription is in progress",
+                    ));
+                }
+                Unsubscription::Done => false,
+                Unsubscription::Open => {
+                    g.unsubscription = Unsubscription::Running;
+                    true
+                }
+            }
+        };
+        if asks {
+            self.ask_runtime()?;
+        }
+        self.join_worker();
+        Ok(())
+    }
+
+    /// Ends the subscription without the Runtime's answer: its route's release ends it there (IF l.1961),
+    /// or it was never admitted.
+    fn stop(&self) {
+        self.lock_queue().close();
+        self.cv.notify_all();
+        self.join_worker();
+    }
+
+    /// Waits for the worker's end, if this is no handler of the subscription's.
+    fn join_worker(&self) {
+        if self.in_own_handler() {
+            return;
+        }
+        let h = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(handle) = h {
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Ends the subscription past its bound: at the Runtime too, unless the author asks it already.
+    fn end_overflowed(&self) {
+        {
+            let mut g = self.lock_queue();
+            if g.unsubscription != Unsubscription::Open {
+                return;
+            }
+            g.unsubscription = Unsubscription::Running;
+        }
+        let _ = self.ask_runtime();
+    }
+
+    /// Ends the subscription at an event that does not decode: it cannot be delivered, and neither may
+    /// those behind it (IF l.1472). Not after the author's own unsubscription, whose answer decides when
+    /// one is in progress, nor after the route's release.
     fn end_undecodable(&self, event: &CStr) {
         {
-            let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-            g.closed = true;
-            // No event is marked [SPEC INTERFACE §1.2.1], so none is wiped.
-            g.events.clear();
+            let mut g = self.lock_queue();
+            while g.unsubscription == Unsubscription::Running && !g.closed {
+                g = self.cv.wait(g).unwrap_or_else(|p| p.into_inner());
+            }
+            if g.closed {
+                return;
+            }
+            g.close();
+            g.unsubscription = Unsubscription::Running;
         }
-        if self.unsubscribe_at_runtime().is_some() {
-            let event = event.to_string_lossy();
-            panic::log_line(&format!("the event {event} does not decode: its subscription ends"));
-            self.fire_end_once(ErrorCode::Module);
-        }
+        // The subscription stays ended if this fails.
+        let _ = self.ask_runtime();
+        let event = event.to_string_lossy();
+        panic::log_line(&format!("the event {event} does not decode: its subscription ends"));
+        self.fire_end_once(ErrorCode::Module);
     }
 
     fn fire_end_once(&self, reason: ErrorCode) {
@@ -576,27 +669,6 @@ impl SubShared {
         self.cv.notify_all();
         true
     }
-
-    fn unsubscribe_and_stop(&self) -> Result<(), Failure> {
-        let res = self.unsubscribe_at_runtime().unwrap_or(Ok(()));
-        let self_unsub = self.in_own_handler();
-        {
-            let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-            g.closed = true;
-            // IF l.1408. No event is marked [SPEC INTERFACE §1.2.1], so none is wiped.
-            g.events.clear();
-            self.cv.notify_all();
-        }
-        if !self_unsub {
-            let h = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
-            if let Some(handle) = h {
-                if handle.thread().id() != std::thread::current().id() {
-                    let _ = handle.join();
-                }
-            }
-        }
-        res
-    }
 }
 
 fn subscription_delivery_loop(sub: Arc<SubShared>) {
@@ -634,7 +706,7 @@ fn subscription_delivery_loop(sub: Arc<SubShared>) {
             }
             Err(Some(reason)) => {
                 if reason == ErrorCode::Module {
-                    let _ = sub.unsubscribe_at_runtime();
+                    sub.end_overflowed();
                 }
                 sub.fire_end_once(reason);
                 break;
@@ -663,8 +735,13 @@ impl Subscription {
         self.inner.id()
     }
 
-    /// Unsubscribes from the event (idempotent). A handler on the same route may do so for its own
-    /// subscription only; for another one it is refused with `NOT_READY` (IF l.1934-1940).
+    /// Unsubscribes from the event. After a success no handler of the subscription begins, the events that
+    /// still wait are dropped, and another call answers OK. **After a failure nothing has changed**: events
+    /// go on reaching the handler, and the next call asks the Runtime again.
+    ///
+    /// It is refused with `NOT_READY` while another unsubscription of the same subscription waits for the
+    /// Runtime's answer. A handler on the same route may unsubscribe its own subscription only; for another
+    /// one it is refused with `NOT_READY` too (IF l.1934-1940).
     pub fn unsubscribe(&self) -> Result<(), Failure> {
         if is_in_route_handler(self.inner.route_id) && !self.inner.in_own_handler() {
             return Err(Failure::new(
@@ -672,7 +749,7 @@ impl Subscription {
                 "unsubscribe refused inside another handler on its route (INTERFACE l.1937)",
             ));
         }
-        self.inner.unsubscribe_and_stop()
+        self.inner.unsubscribe()
     }
 }
 
@@ -909,13 +986,14 @@ impl RouteInner {
             g.thread = Some(me);
         }
         let _operation = OperationGuard(self);
-        // Unsubscribe all active subscriptions BEFORE releasing the route handle (IF §2.5).
+        // Every subscription's handlers return before the route handle's release (IF §2.5), which ends the
+        // subscription at the Runtime (IF l.1961), whatever became of an unsubscription.
         let subs: Vec<Arc<SubShared>> = {
             let mut g = self.subs.lock().unwrap_or_else(|p| p.into_inner());
             std::mem::take(&mut g.all)
         };
         for s in subs {
-            let _ = s.unsubscribe_and_stop();
+            s.stop();
         }
         // SAFETY: `self.raw` is pinned and `release` waits for all active handlers/end callbacks.
         let release_fn = unsafe { (*(*self.raw).vtable).release };
@@ -1293,13 +1371,13 @@ impl Route {
             deliver,
             on_end: Mutex::new(on_end),
             end_fired: AtomicBool::new(false),
-            unsubscribed: AtomicBool::new(false),
             queue: Mutex::new(SubQueue {
                 admitted: false,
                 events: VecDeque::new(),
                 overflowed: false,
                 runtime_end: None,
                 closed: false,
+                unsubscription: Unsubscription::Open,
             }),
             cv: Condvar::new(),
             worker: Mutex::new(None),
@@ -1333,7 +1411,7 @@ impl Route {
         if r.code != ErrorCode::Ok.raw() {
             subs().early_ends = None;
             // It was not admitted, so this stops the worker and calls no one.
-            let _ = placeholder_sub.unsubscribe_and_stop();
+            placeholder_sub.stop();
             // SAFETY: a failed `subscribe` does not invoke the handler (INTERFACE §2.5).
             unsafe { drop(Box::from_raw(cb_ptr)) };
             // SAFETY: reading returned status.
@@ -2038,6 +2116,9 @@ mod tests {
         zero_ids: AtomicBool,
         /// What `subscribe` runs with the identifier before it returns.
         in_subscribe: Mutex<Option<InSubscribe>>,
+        /// What `unsubscribe` runs before it answers, and the failures it answers first.
+        in_unsubscribe: Mutex<Option<Box<dyn Fn() + Send>>>,
+        unsubscribe_failures: AtomicUsize,
         /// What `unsubscribe` was called with.
         unsubscribed: Mutex<Vec<LogosSubscriptionId>>,
         /// What a call runs while it is in progress.
@@ -2132,7 +2213,12 @@ mod tests {
         let m = unsafe { mock(route) };
         m.during(pause);
         m.unsubscribed.lock().unwrap().push(id);
-        LogosResult::OK
+        if let Some(f) = &*m.in_unsubscribe.lock().unwrap() {
+            f();
+        }
+        let left = m.unsubscribe_failures.load(Ordering::SeqCst);
+        m.unsubscribe_failures.store(left.saturating_sub(1), Ordering::SeqCst);
+        if left > 0 { refused() } else { LogosResult::OK }
     }
 
     unsafe extern "C" fn mock_release(route: *mut LogosRouteHandle) {
@@ -2207,6 +2293,8 @@ mod tests {
             early_events: AtomicUsize::new(0),
             zero_ids: AtomicBool::new(false),
             in_subscribe: Mutex::default(),
+            in_unsubscribe: Mutex::default(),
+            unsubscribe_failures: AtomicUsize::new(0),
             unsubscribed: Mutex::default(),
             in_call: Box::new(in_call),
         }));
@@ -2538,7 +2626,7 @@ mod tests {
                         decode: its subscription ends";
             assert!(!err.contains("a-planted"), "the payload is on standard error: {err}");
             let lines: Vec<_> = err.lines().filter(|l| l.starts_with("logos-sdk")).collect();
-            assert_eq!(lines, [line; 4], "one line for each subscription that ended");
+            assert_eq!(lines, [line; 5], "one line for each subscription that ended");
             return;
         }
 
@@ -2597,15 +2685,47 @@ mod tests {
         assert_eq!(unsubscribed(m), [sub.id()]);
         assert_eq!(ends.try_iter().count(), 0);
 
-        // Nor once it has begun, when the worker got to the event first.
-        let (route, m) = mock_route(|| {});
-        let (sub, _runs, ends) = subscribe(&route, &[], false);
-        assert_eq!(sub.inner.unsubscribe_at_runtime(), Some(Ok(())));
-        sub.inner.push_event(SECRET.to_vec());
-        assert!(ends.recv_timeout(quiet).is_err(), "ended during the author's unsubscription");
-        route.release();
-        assert_eq!(unsubscribed(m), [sub.id()]);
-        assert_eq!(ends.try_iter().count(), 0);
+        // Nor once it has begun, when the worker got to the event first. If the Runtime refuses it, the
+        // subscription is still the author's and has lost an event, so it ends.
+        for fails in [0, 1] {
+            let (route, m) = mock_route(|| {});
+            m.unsubscribe_failures.store(fails, Ordering::SeqCst);
+            let (sub, _runs, ends) = subscribe(&route, &[], false);
+            let s = sub.clone();
+            *m.in_unsubscribe.lock().unwrap() = Some(Box::new(move || {
+                let queue = || s.inner.queue.lock().unwrap();
+                if s.inner.queue.lock().unwrap().closed {
+                    return;
+                }
+                queue().events.push_back(SECRET.to_vec());
+                s.inner.cv.notify_all();
+                while !queue().events.is_empty() {
+                    std::thread::yield_now();
+                }
+                // Time for a worker that would not wait for the answer.
+                let until = std::time::Instant::now() + quiet;
+                while !queue().closed && std::time::Instant::now() < until {
+                    std::thread::yield_now();
+                }
+            }));
+            let answer = sub.unsubscribe().map_err(|f| f.code());
+            *m.in_unsubscribe.lock().unwrap() = None;
+            if fails > 0 {
+                assert_eq!(answer, Err(ErrorCode::NotReady));
+                assert_eq!(
+                    ends.recv_timeout(HUNG),
+                    Ok(ErrorCode::Module),
+                    "lost an event silently"
+                );
+                assert_eq!(unsubscribed(m), [sub.id(); 2], "unsubscribed at the Runtime");
+            } else {
+                assert_eq!(answer, Ok(()));
+                assert!(ends.recv_timeout(quiet).is_err(), "ended by the author's unsubscription");
+                assert_eq!(unsubscribed(m), [sub.id()]);
+            }
+            route.release();
+            assert_eq!(ends.try_iter().count(), 0);
+        }
 
         // A failed instance starts no handler, so it decodes nothing.
         let (route, _) = mock_route(|| {});
@@ -2668,6 +2788,111 @@ mod tests {
             cell.lock().unwrap().take();
             route.release();
         }
+    }
+
+    /// [IMPL] The SDK's promise to the author: a subscription that is still theirs loses no event without
+    /// an end. After a failed unsubscription nothing has changed, and the next one asks the Runtime again.
+    #[test]
+    fn a_failed_unsubscription_changes_nothing() {
+        let code = |r: Result<(), Failure>| r.map_err(|f| f.code());
+        // Another thread's, while the handler runs and an event waits.
+        let (route, m) = mock_route(|| {});
+        m.unsubscribe_failures.store(1, Ordering::SeqCst);
+        let (tx, events) = std::sync::mpsc::channel();
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let on_event: EventCallback = Box::new(move |bytes| {
+            tx.send(bytes).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(HUNG);
+        });
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        sub.inner.push_event(vec![1]);
+        assert_eq!(events.recv_timeout(HUNG), Ok(vec![1]));
+        sub.inner.push_event(vec![2]);
+        drop(gate_tx);
+        assert_eq!(code(sub.unsubscribe()), Err(ErrorCode::NotReady));
+        assert_eq!(events.recv_timeout(HUNG), Ok(vec![2]), "a waiting event was lost");
+        sub.inner.push_event(vec![3]);
+        assert_eq!(events.recv_timeout(HUNG), Ok(vec![3]), "a later event was lost");
+        assert_eq!(sub.unsubscribe(), Ok(()));
+        assert_eq!(
+            *m.unsubscribed.lock().unwrap(),
+            [sub.id(); 2],
+            "the Runtime was not asked again"
+        );
+        sub.inner.push_event(vec![4]);
+        assert_eq!(sub.unsubscribe(), Ok(()), "after a success it stays OK, unasked");
+        assert_eq!(m.unsubscribed.lock().unwrap().len(), 2);
+        route.release();
+        assert_eq!(events.try_iter().count(), 0, "delivered after the unsubscription");
+
+        // The handler's own.
+        let (route, m) = mock_route(|| {});
+        m.unsubscribe_failures.store(1, Ordering::SeqCst);
+        let (tx, answers) = std::sync::mpsc::channel();
+        let cell: Arc<Mutex<Option<Subscription>>> = Arc::default();
+        let c = Arc::clone(&cell);
+        let on_event: EventCallback = Box::new(move |bytes| {
+            let sub = c.lock().unwrap().clone().unwrap();
+            tx.send((bytes[0], code(sub.unsubscribe()))).unwrap();
+        });
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        *cell.lock().unwrap() = Some(sub.clone());
+        sub.inner.queue.lock().unwrap().events.extend([vec![1], vec![2], vec![3]]);
+        sub.inner.cv.notify_all();
+        assert_eq!(answers.recv_timeout(HUNG), Ok((1, Err(ErrorCode::NotReady))));
+        assert_eq!(answers.recv_timeout(HUNG), Ok((2, Ok(()))), "a waiting event was lost");
+        cell.lock().unwrap().take();
+        assert_eq!(sub.unsubscribe(), Ok(()), "its worker has ended");
+        assert_eq!(answers.try_iter().count(), 0, "delivered after the unsubscription");
+        assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id(); 2]);
+        route.release();
+    }
+
+    /// [IMPL] One unsubscription of a subscription at a time: another cannot know its answer yet.
+    #[test]
+    fn a_second_unsubscription_meanwhile_is_refused() {
+        for fails in [0, 1] {
+            let (route, m) = mock_route(|| {});
+            m.unsubscribe_failures.store(fails, Ordering::SeqCst);
+            let sub = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None).unwrap();
+            let (tx, second) = std::sync::mpsc::channel();
+            let s = sub.clone();
+            *m.in_unsubscribe.lock().unwrap() = Some(Box::new(move || {
+                // While the first is inside the Runtime.
+                let (s, tx) = (s.clone(), tx.clone());
+                let answer = std::thread::spawn(move || s.unsubscribe().map_err(|f| f.code()));
+                tx.send(answer.join().unwrap()).unwrap();
+            }));
+            let first = sub.unsubscribe().map_err(|f| f.code());
+            *m.in_unsubscribe.lock().unwrap() = None;
+            assert_eq!(second.try_recv(), Ok(Err(ErrorCode::NotReady)));
+            assert_eq!(first, if fails > 0 { Err(ErrorCode::NotReady) } else { Ok(()) });
+            assert_eq!(sub.unsubscribe(), Ok(()));
+            assert_eq!(m.unsubscribed.lock().unwrap().len(), 1 + fails);
+            route.release();
+        }
+    }
+
+    /// [G339] A subscription that the SDK ended stays ended whatever the Runtime answered. If that was a
+    /// failure, the author's unsubscription asks again.
+    #[test]
+    fn an_ended_subscription_is_unsubscribed_later() {
+        let (route, m) = mock_route(|| {});
+        m.unsubscribe_failures.store(1, Ordering::SeqCst);
+        m.early_events.store(2, Ordering::SeqCst);
+        let (tx, ends) = std::sync::mpsc::channel();
+        let on_end: SubscriptionEndCallback = Box::new(move |code| tx.send(code).unwrap());
+        let sub = route.subscribe_raw_bounded(c"a.b_event", 1, Box::new(|_| {}), Some(on_end));
+        let sub = sub.unwrap();
+        assert_eq!(ends.recv_timeout(HUNG), Ok(ErrorCode::Module));
+        assert_eq!(m.unsubscribed.lock().unwrap().len(), 1);
+        for _ in 0..2 {
+            assert_eq!(sub.unsubscribe(), Ok(()));
+            assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id(); 2], "the Runtime still has it");
+        }
+        route.release();
+        assert_eq!(ends.try_iter().count(), 0);
     }
 
     /// [SPEC INTERFACE §2.5] The binding reports an end "exactly once" (l.1478), so one that comes before
