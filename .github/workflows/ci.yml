@@ -27,12 +27,13 @@ jobs:
 
   miri-nightly:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # The nightly is pinned, for a newer one may fail the job without a change here.
       - name: Install nightly Rust with Miri
         run: |
-          rustup toolchain install nightly --component miri
-          rustup override set nightly
+          rustup toolchain install nightly-2026-12-03 --component miri
+          rustup override set nightly-2026-12-03
       - name: Run Miri on logos-sdk unit tests
         run: cargo miri test -p logos-sdk --offline --locked
