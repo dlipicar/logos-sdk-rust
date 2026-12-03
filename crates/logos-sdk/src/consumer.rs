@@ -29,7 +29,7 @@ use crate::threads;
 use crate::typed::{self, BoundedText, Typed};
 use crate::wipe::{Sensitive, Wipe};
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -566,12 +566,16 @@ impl SubShared {
         self.cv.notify_one();
     }
 
-    fn signal_runtime_end(&self, reason: ErrorCode) {
+    /// Records an end that the Runtime reports. False when the subscription had ended before: the
+    /// report is another one's, which has got the identifier since.
+    fn signal_runtime_end(&self, reason: ErrorCode) -> bool {
         let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-        if g.runtime_end.is_none() {
-            g.runtime_end = Some(reason);
+        if g.closed || g.overflowed || g.runtime_end.is_some() {
+            return false;
         }
+        g.runtime_end = Some(reason);
         self.cv.notify_all();
+        true
     }
 
     fn unsubscribe_and_stop(&self) -> Result<(), Failure> {
@@ -689,13 +693,22 @@ struct RouteInner {
     /// The instance's: a panic in one of the route's handlers fails it.
     fail: Arc<FailState>,
     on_end: Option<RouteEndCallback>,
-    /// Every subscription until the release, which waits for their handlers. The identifier of one that
-    /// is gone may be another's later. Making the list cannot panic, and must not: the Runtime's handle
-    /// has no owner that releases it before this value exists.
-    subs: Mutex<Vec<Arc<SubShared>>>,
+    subs: Mutex<RouteSubs>,
     /// Keeps raw user_data pointer for `observe_end` / `observe_subscription_end` alive until
     /// `raw_release` returns (so the Runtime finishes all end callbacks before we free it!).
     cb_state: Mutex<Option<usize>>,
+}
+
+/// Making it cannot panic, and must not: the Runtime's handle has no owner that releases it before its
+/// [`RouteInner`] exists.
+#[derive(Default)]
+struct RouteSubs {
+    /// Every subscription until the release, which waits for their handlers. The identifier of one that
+    /// is gone may be another's later.
+    all: Vec<Arc<SubShared>>,
+    /// The ends reported for none of `all` while a `subscribe` runs: one may be that of the subscription
+    /// it makes, which is not in `all` yet. `None` otherwise.
+    early_ends: Option<BTreeMap<LogosSubscriptionId, ErrorCode>>,
 }
 
 #[derive(Default)]
@@ -759,12 +772,11 @@ unsafe extern "C" fn route_sub_end_trampoline(
         let st = unsafe { &*user_data.cast::<RouteCbState>() };
         if let Some(inner) = st.inner.upgrade() {
             let code = ErrorCode::from_raw(reason).unwrap_or(ErrorCode::Module);
-            let sub = {
-                let g = inner.subs.lock().unwrap_or_else(|p| p.into_inner());
-                g.iter().rfind(|s| s.id() == sub_id).cloned()
-            };
-            if let Some(s) = sub {
-                s.signal_runtime_end(code);
+            let mut subs = inner.subs.lock().unwrap_or_else(|p| p.into_inner());
+            if !subs.all.iter().any(|s| s.id() == sub_id && s.signal_runtime_end(code)) {
+                if let Some(ends) = &mut subs.early_ends {
+                    ends.entry(sub_id).or_insert(code);
+                }
             }
         }
     });
@@ -901,7 +913,7 @@ impl RouteInner {
         // Unsubscribe all active subscriptions BEFORE releasing the route handle (IF §2.5).
         let subs: Vec<Arc<SubShared>> = {
             let mut g = self.subs.lock().unwrap_or_else(|p| p.into_inner());
-            std::mem::take(&mut *g)
+            std::mem::take(&mut g.all)
         };
         for s in subs {
             let _ = s.unsubscribe_and_stop();
@@ -1304,6 +1316,9 @@ impl Route {
         let cb_ptr =
             Box::into_raw(Box::new(SubEventCbState { sub: Arc::downgrade(&placeholder_sub) }));
         let mut sub_id: LogosSubscriptionId = 0;
+        let subs = || self.inner.subs.lock().unwrap_or_else(|p| p.into_inner());
+        // The binding may end the subscription before it is recorded below (IF l.1478).
+        subs().early_ends = Some(BTreeMap::new());
         // SAFETY: `self.inner.raw` passed `check_route_handle`; `event_id` is NUL-terminated.
         let r = unsafe {
             let vt = &*(*self.inner.raw).vtable;
@@ -1317,6 +1332,7 @@ impl Route {
             )
         };
         if r.code != ErrorCode::Ok.raw() {
+            subs().early_ends = None;
             // It was not admitted, so this stops the worker and calls no one.
             let _ = placeholder_sub.unsubscribe_and_stop();
             // SAFETY: a failed `subscribe` does not invoke the handler (INTERFACE §2.5).
@@ -1333,11 +1349,12 @@ impl Route {
         placeholder_sub.sub_id.store(sub_id, Ordering::SeqCst);
         placeholder_sub.queue.lock().unwrap_or_else(|p| p.into_inner()).admitted = true;
         placeholder_sub.cv.notify_all();
-        self.inner
-            .subs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(Arc::clone(&placeholder_sub));
+        let mut subs = subs();
+        subs.all.push(Arc::clone(&placeholder_sub));
+        if let Some(reason) = subs.early_ends.take().and_then(|mut ends| ends.remove(&sub_id)) {
+            placeholder_sub.signal_runtime_end(reason);
+        }
+        drop(subs);
         Ok(Subscription { inner: placeholder_sub })
     }
 
@@ -2008,6 +2025,8 @@ mod tests {
         assert_eq!(CANCEL_COUNT.load(Ordering::SeqCst), 1);
     }
 
+    type InSubscribe = Box<dyn Fn(LogosSubscriptionId) + Send>;
+
     // One route handle's Runtime side, which counts operations that overlap.
     struct MockRoute {
         in_use: AtomicUsize,
@@ -2018,6 +2037,8 @@ mod tests {
         early_events: AtomicUsize,
         /// `subscribe` answers the identifier 0.
         zero_ids: AtomicBool,
+        /// What `subscribe` runs with the identifier before it returns.
+        in_subscribe: Mutex<Option<InSubscribe>>,
         /// What `unsubscribe` was called with.
         unsubscribed: Mutex<Vec<LogosSubscriptionId>>,
         /// What a call runs while it is in progress.
@@ -2097,6 +2118,9 @@ mod tests {
                 true => 0,
                 false => NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed),
             };
+            if let Some(f) = &*m.in_subscribe.lock().unwrap() {
+                f(*out);
+            }
         }
         LogosResult::OK
     }
@@ -2183,6 +2207,7 @@ mod tests {
             released: AtomicUsize::new(0),
             early_events: AtomicUsize::new(0),
             zero_ids: AtomicBool::new(false),
+            in_subscribe: Mutex::default(),
             unsubscribed: Mutex::default(),
             in_call: Box::new(in_call),
         }));
@@ -2640,6 +2665,57 @@ mod tests {
             cell.lock().unwrap().take();
             assert_eq!(entered.try_iter().count(), 0, "a handler began after the unsubscription");
             assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id()]);
+        }
+    }
+
+    /// [SPEC INTERFACE §2.5] The binding reports an end "exactly once" (l.1478), so one that comes before
+    /// the SDK has recorded the subscription is kept for it. It is that subscription's only: not an
+    /// earlier one's that had the identifier, and not from before its `subscribe` began.
+    #[test]
+    fn an_end_inside_subscribe_is_reported_once() {
+        let quiet = std::time::Duration::from_millis(100);
+        for zero_ids in [false, true] {
+            let (route, m) = mock_route(|| {});
+            m.zero_ids.store(zero_ids, Ordering::SeqCst);
+            let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };
+            let st = Box::into_raw(Box::new(st)) as usize;
+            // SAFETY: the call's user data is `st`, which is freed below.
+            let end = move |id| unsafe {
+                route_sub_end_trampoline(id, ErrorCode::Transport.raw(), st as *mut c_void)
+            };
+            let subscribe = || {
+                let (tx, ends) = std::sync::mpsc::channel();
+                let on_end: SubscriptionEndCallback = Box::new(move |code| tx.send(code).unwrap());
+                (route.subscribe_raw(c"a.b_event", Box::new(|_| {}), Some(on_end)).unwrap(), ends)
+            };
+
+            // The identifier had a subscription that ended, one that was unsubscribed, and an end that
+            // came late.
+            let (ended, ended_ends) = subscribe();
+            end(ended.id());
+            assert_eq!(ended_ends.recv_timeout(HUNG), Ok(ErrorCode::Transport));
+            let (gone, gone_ends) = subscribe();
+            gone.unsubscribe().unwrap();
+            end(gone.id());
+
+            *m.in_subscribe.lock().unwrap() = Some(Box::new(end));
+            let (sub, ends) = subscribe();
+            assert_eq!(ends.recv_timeout(HUNG), Ok(ErrorCode::Transport), "the end was lost");
+            assert_eq!(sub.unsubscribe(), Ok(()));
+            assert!(gone_ends.try_recv().is_err() && ended_ends.try_recv().is_err());
+
+            *m.in_subscribe.lock().unwrap() = None;
+            end(0);
+            let (later, later_ends) = subscribe();
+            assert!(later_ends.recv_timeout(quiet).is_err(), "another one's end was reported");
+            end(later.id());
+            assert_eq!(later_ends.recv_timeout(HUNG), Ok(ErrorCode::Transport));
+            route.release();
+            for ends in [ends, ended_ends, gone_ends, later_ends] {
+                assert_eq!(ends.try_iter().count(), 0, "reported again");
+            }
+            // SAFETY: made above, and no end comes any more.
+            unsafe { drop(Box::from_raw(st as *mut RouteCbState)) };
         }
     }
 
