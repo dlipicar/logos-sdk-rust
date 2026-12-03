@@ -3364,6 +3364,43 @@ mod tests {
         drop(call);
     }
 
+    /// [SPEC INTERFACE l.2005, l.1956-1961] A release that runs on another thread, a detached lane's job for
+    /// one, has taken the call out of the set. The close waits for it all the same, and not for one on its
+    /// own thread.
+    #[test]
+    fn a_close_waits_for_a_release_on_another_thread() {
+        let (set, _route, _) = leaked_set();
+        let (call, c) = mock_prepare_on(set, |_| ());
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        *c.in_release.lock().unwrap() = Some(Box::new(move || {
+            let _ = gate.recv_timeout(HUNG);
+        }));
+        let release = on_a_thread(|| drop(call));
+        until("no release", || c.releases_begun.load(Ordering::SeqCst) > 0);
+        let close = on_a_thread(move || {
+            set.close();
+            c.released.load(Ordering::SeqCst)
+        });
+        let released = loop {
+            match close.try_recv() {
+                Ok(n) => break Ok(n),
+                Err(_) if set.releases.waiting_sweeps() > 0 => break Err(()),
+                Err(_) => std::thread::yield_now(),
+            }
+        };
+        assert_eq!(released, Err(()), "it returned before the call was released");
+        drop(gate_tx);
+        assert_eq!(close.recv_timeout(HUNG), Ok(1));
+        assert_eq!(release.recv_timeout(HUNG), Ok(()));
+
+        let (set, _route, m) = leaked_set();
+        let (call, c) = mock_prepare_on(set, |_| ());
+        *c.in_release.lock().unwrap() = Some(Box::new(|| set.close()));
+        let release = on_a_thread(|| drop(call));
+        assert_eq!(release.recv_timeout(HUNG), Ok(()), "it waited for its own thread");
+        assert_eq!(m.released.load(Ordering::SeqCst), 1);
+    }
+
     /// [G611, G612] A panic in any of a consumer's handlers fails the instance.
     #[test]
     fn a_handler_panic_fails_the_instance() {

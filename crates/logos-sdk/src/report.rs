@@ -28,7 +28,8 @@ use crate::typed::{BoundedText, Encode};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::ThreadId;
 
 /// Callback used to hand off a release task off the completion callback thread.
 pub type HandoffFn = Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> bool + Send + Sync>;
@@ -192,7 +193,18 @@ impl Drop for PinnedCallSlot {
 /// Per-instance set of live prepared calls (Fable S7: one releaser per entry, swept at destroy).
 pub struct ReleaseSet {
     next_id: AtomicU64,
-    calls: Mutex<HashMap<u64, Arc<PinnedCallSlot>>>,
+    calls: Mutex<Calls>,
+    /// A release returned.
+    released: Condvar,
+}
+
+#[derive(Default)]
+struct Calls {
+    live: HashMap<u64, Arc<PinnedCallSlot>>,
+    /// The calls whose release has begun and has not returned, and the thread it runs on.
+    releasing: Vec<(u64, ThreadId)>,
+    #[cfg(test)]
+    waiting: usize,
 }
 
 impl std::fmt::Debug for ReleaseSet {
@@ -210,7 +222,11 @@ impl Default for ReleaseSet {
 impl ReleaseSet {
     /// Creates an empty release set.
     pub fn new() -> Self {
-        ReleaseSet { next_id: AtomicU64::new(1), calls: Mutex::new(HashMap::new()) }
+        ReleaseSet { next_id: AtomicU64::new(1), calls: Mutex::default(), released: Condvar::new() }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Calls> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn alloc_id(&self) -> u64 {
@@ -222,74 +238,82 @@ impl ReleaseSet {
     }
 
     pub(crate) fn submit_id(&self, id: u64) {
-        let slot = {
-            let g = match self.calls.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.get(&id).cloned()
-        };
+        let slot = self.lock().live.get(&id).cloned();
         if let Some(s) = slot {
             s.submit();
         }
     }
 
     pub(crate) fn cancel_id(&self, id: u64) {
-        let slot = {
-            let g = match self.calls.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.get(&id).cloned()
-        };
+        let slot = self.lock().live.get(&id).cloned();
         if let Some(s) = slot {
             s.cancel();
         }
     }
 
     fn insert(&self, id: u64, slot: Arc<PinnedCallSlot>) {
-        let mut g = match self.calls.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.insert(id, slot);
+        self.lock().live.insert(id, slot);
     }
 
     /// Takes entry `id` out of the set under lock and releases it outside the lock (Fable S7).
     pub fn release_id(&self, id: u64) {
         let slot = {
-            let mut g = match self.calls.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.remove(&id)
+            let mut g = self.lock();
+            let slot = g.live.remove(&id);
+            if slot.is_some() {
+                g.releasing.push((id, std::thread::current().id()));
+            }
+            slot
         };
         if let Some(s) = slot {
-            s.release_once();
+            self.release_taken(id, &s);
         }
     }
 
-    /// Releases every prepared call still in the set (destroy step 4, IF l.2005).
+    /// Releases a call that is in `releasing` for this thread.
+    fn release_taken(&self, id: u64, slot: &PinnedCallSlot) {
+        slot.release_once();
+        self.lock().releasing.retain(|(i, _)| *i != id);
+        self.released.notify_all();
+    }
+
+    /// Releases every prepared call still in the set (destroy step 4, IF l.2005), and waits for the
+    /// releases that run on other threads: a detached lane's job may be in one. Never for this thread's
+    /// own, which go on when this returns.
     pub fn sweep(&self) {
-        let remaining: Vec<Arc<PinnedCallSlot>> = {
-            let mut g = match self.calls.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.drain().map(|(_, s)| s).collect()
+        let me = std::thread::current().id();
+        let remaining: Vec<(u64, Arc<PinnedCallSlot>)> = {
+            let mut g = self.lock();
+            let remaining: Vec<_> = g.live.drain().collect();
+            g.releasing.extend(remaining.iter().map(|(id, _)| (*id, me)));
+            remaining
         };
-        for slot in remaining {
-            slot.release_once();
+        for (id, slot) in remaining {
+            self.release_taken(id, &slot);
         }
+        let mut g = self.lock();
+        #[cfg(test)]
+        {
+            g.waiting += 1;
+        }
+        while g.releasing.iter().any(|(_, thread)| *thread != me) {
+            g = self.released.wait(g).unwrap_or_else(|p| p.into_inner());
+        }
+        #[cfg(test)]
+        {
+            g.waiting -= 1;
+        }
+    }
+
+    /// The sweeps that wait for another thread's release.
+    #[cfg(test)]
+    pub(crate) fn waiting_sweeps(&self) -> usize {
+        self.lock().waiting
     }
 
     /// Number of currently tracked prepared calls (for tests).
     pub fn len(&self) -> usize {
-        let g = match self.calls.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.len()
+        self.lock().live.len()
     }
 
     /// Whether no prepared calls are tracked.
