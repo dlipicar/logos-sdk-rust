@@ -222,7 +222,9 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   that cancels a call that has no outcome yet (IF l.2041): a call that is submitted and dropped at once may
   never reach its provider. An `AsyncCall<T>` is cancelled the same way when its future is dropped.
 - The handler of a call that was never submitted does not run (IF l.2035). The call's release drops it, and with
-  it what it captured, on the thread that releases the call: yours, or the one that closes the set.
+  it what it captured, on the thread that releases the call: yours, or the one that closes the set. The handler
+  of a preparation that failed is dropped on your thread, after the operation. No `close()` and no `destroy`
+  waits for such a drop on another thread.
 - An `AsyncCall<T>` is prepared and submitted in one go. When a close or `destroy` comes between the two, it ends
   with `NOT_READY` [IMPL], like one that begins later: the call reached no provider.
 - `PreparedCall` and `AsyncCall<T>` handle all four INTERFACE §2.9.1 release cases automatically

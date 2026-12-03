@@ -244,14 +244,15 @@ pub(crate) struct Preparing<'a> {
 }
 
 impl Preparing<'_> {
-    /// Adds the call that was prepared with `callback`. After a sweep that began meanwhile the call is released
-    /// instead, unsubmitted, and refused: the sweep waits for that, unless it ran on this thread.
+    /// Adds the call that was prepared with `callback`, which it takes. After a sweep that began meanwhile the
+    /// call is released instead, unsubmitted, and refused: the sweep waits for that, unless it ran on this
+    /// thread. `callback` is given back then, for the caller to drop once the preparation is over.
     pub(crate) fn register(
         self,
         call: LogosAsyncCall,
-        callback: CallbackState,
+        callback: &mut Option<CallbackState>,
     ) -> Result<(), Failure> {
-        let slot = PinnedCallSlot::new(call, callback);
+        let slot = PinnedCallSlot::new(call, callback.take().expect("the call's"));
         {
             let mut g = self.set.lock();
             if !g.swept {
@@ -259,7 +260,7 @@ impl Preparing<'_> {
                 return Ok(());
             }
         }
-        drop(slot.release_once());
+        *callback = slot.release_once();
         Err(swept())
     }
 }
@@ -608,6 +609,8 @@ unsafe fn submit_report_failure_now(
         releases: Arc::downgrade(releases),
         handoff: Arc::clone(handoff),
     });
+    let user_data = callback.user_data();
+    let mut callback = Some(callback);
     let opts = LogosAsyncOptions {
         abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
         struct_size: size_of::<LogosAsyncOptions>(),
@@ -618,7 +621,7 @@ unsafe fn submit_report_failure_now(
         abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
         struct_size: size_of::<LogosAsyncCallbacks>(),
         complete: Some(report_complete_trampoline),
-        user_data: callback.user_data(),
+        user_data,
     };
     let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
     let method = c"report_failure";
@@ -646,7 +649,7 @@ unsafe fn submit_report_failure_now(
         panic::log_line(&format!("{module_name}: report_failure returned malformed async call"));
         return;
     }
-    if preparing.register(raw_call, callback).is_ok() {
+    if preparing.register(raw_call, &mut callback).is_ok() {
         releases.submit_id(call_id);
     }
 }

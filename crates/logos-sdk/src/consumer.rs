@@ -1177,14 +1177,15 @@ impl Route {
         self.check_usable()?;
         let c_method = CString::new(method)
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
+        // Before the operation, so that a failed preparation drops what the handler captured after it: that may
+        // be the last reference to the route set, or close it, and no close waits for it.
+        let mut callback = None;
         let _operation = self.inner.begin_operation()?;
         let preparing = self.inner.releases.prepare()?;
         let call_id = preparing.id;
-        let callback = CallbackState::new(CompletionBox {
-            call_id,
-            fail: Arc::clone(&self.inner.fail),
-            on_done: Some(on_done),
-        });
+        let state =
+            CompletionBox { call_id, fail: Arc::clone(&self.inner.fail), on_done: Some(on_done) };
+        let user_data = callback.insert(CallbackState::new(state)).user_data();
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncOptions>(),
@@ -1195,7 +1196,7 @@ impl Route {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncCallbacks>(),
             complete: Some(consumer_complete_trampoline),
-            user_data: callback.user_data(),
+            user_data,
         };
         let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
         // SAFETY: `self.inner.raw` passed `check_route_handle`.
@@ -1221,7 +1222,7 @@ impl Route {
         }
         // SAFETY: validating returned `raw_call`.
         unsafe { check_async_call_vtable(&raw_call)? };
-        preparing.register(raw_call, callback)?;
+        preparing.register(raw_call, &mut callback)?;
         Ok(PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id,
@@ -1692,16 +1693,19 @@ impl RouteSet {
         timeout_ms: Option<u64>,
         on_done: impl FnOnce(RawCallResult) + Send + 'static,
     ) -> Result<PreparedCall, Failure> {
+        // Dropped after the use, as in `Route::prepare`.
+        let mut callback = None;
         let _binding = self.begin_use()?;
         let c_method = CString::new(method)
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
         let preparing = self.core.releases.prepare()?;
         let call_id = preparing.id;
-        let callback = CallbackState::new(CompletionBox {
+        let state = CompletionBox {
             call_id,
             fail: Arc::clone(&self.core.fail),
             on_done: Some(OnDone::Handler(Box::new(on_done))),
-        });
+        };
+        let user_data = callback.insert(CallbackState::new(state)).user_data();
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncOptions>(),
@@ -1712,7 +1716,7 @@ impl RouteSet {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncCallbacks>(),
             complete: Some(consumer_complete_trampoline),
-            user_data: callback.user_data(),
+            user_data,
         };
         let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
         // SAFETY: `self.rc()` passed `check_runtime_control`.
@@ -1738,7 +1742,7 @@ impl RouteSet {
         }
         // SAFETY: validating returned `raw_call`.
         unsafe { check_async_call_vtable(&raw_call)? };
-        preparing.register(raw_call, callback)?;
+        preparing.register(raw_call, &mut callback)?;
         Ok(PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id,
@@ -2173,7 +2177,7 @@ mod tests {
             }))
             .cast::<c_void>(),
         };
-        preparing.register(raw1, callback).unwrap();
+        preparing.register(raw1, &mut Some(callback)).unwrap();
         let pc1 = PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id: id1,
@@ -2202,7 +2206,7 @@ mod tests {
             }))
             .cast::<c_void>(),
         };
-        preparing.register(raw2, CallbackState::new(())).unwrap();
+        preparing.register(raw2, &mut Some(CallbackState::new(()))).unwrap();
         let pc2 = PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id: id2,
@@ -3357,6 +3361,8 @@ mod tests {
     #[derive(Default)]
     struct MockPrepares {
         during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// It answers OK with no call.
+        malformed: AtomicBool,
         made: Mutex<Vec<&'static MockCall>>,
     }
 
@@ -3370,6 +3376,9 @@ mod tests {
                 return refused();
             };
             during();
+            if self.malformed.load(Ordering::SeqCst) {
+                return LogosResult::OK;
+            }
             let c: &'static MockCall = Box::leak(Box::default());
             self.made.lock().unwrap().push(c);
             let state = (&raw const *c).cast_mut().cast::<c_void>();
@@ -3407,7 +3416,8 @@ mod tests {
             user_data: callback.user_data(),
         });
         let state = (&raw const *c).cast_mut().cast::<c_void>();
-        preparing.register(LogosAsyncCall { vtable: &MOCK_CALL, state }, callback).unwrap();
+        let call = LogosAsyncCall { vtable: &MOCK_CALL, state };
+        preparing.register(call, &mut Some(callback)).unwrap();
         let inner = PreparedCallInner {
             call_id,
             releases: Arc::clone(&set.core.releases),
@@ -3797,6 +3807,134 @@ mod tests {
             assert_eq!(runs.load(Ordering::SeqCst), c.submissions.load(Ordering::SeqCst));
             assert!(!c.overlapped.load(Ordering::SeqCst), "released inside the submission");
         }
+    }
+
+    /// How a preparation fails: the Runtime refuses it, it answers no call, or a close sweeps meanwhile.
+    const REFUSALS: [&str; 3] = ["refused", "malformed", "swept"];
+
+    /// Has the next preparation fail. What it answers ends with the sweeping close.
+    fn refuse(
+        refusal: &str,
+        prepares: &MockPrepares,
+        core: &Arc<SetCore>,
+    ) -> std::sync::mpsc::Receiver<()> {
+        let (tx, swept) = std::sync::mpsc::channel();
+        let core = Arc::clone(core);
+        prepares.malformed.store(refusal == "malformed", Ordering::SeqCst);
+        *prepares.during.lock().unwrap() = match refusal {
+            "refused" => None,
+            "malformed" => Some(Box::new(|| {})),
+            _ => Some(Box::new(move || {
+                let closer = Arc::clone(&core);
+                std::thread::spawn(move || {
+                    closer.close();
+                    let _ = tx.send(());
+                });
+                until("the close did not sweep", || core.releases.waiting_sweeps() > 0);
+            })),
+        };
+        swept
+    }
+
+    /// The handler of a call whose preparation fails may hold the last reference to the route set, or close it:
+    /// it is dropped after the operation on the route or on Runtime Control. In a child process, which an abort
+    /// would end.
+    #[test]
+    fn a_refused_preparations_handler_may_close_the_set() {
+        if let Some(lines) = lines_of_a_child("a_refused_preparations_handler_may_close_the_set") {
+            assert!(lines.is_empty(), "{lines:?}");
+            return;
+        }
+        struct Closes(Arc<SetCore>);
+        impl Drop for Closes {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
+        for refusal in REFUSALS {
+            for how in ["a drop", "a close", "a close, on Runtime Control"] {
+                eprintln!("{refusal}, {how}");
+                let (set, route, m) = owned_set();
+                let core = Arc::clone(&set.core);
+                let on_control = how == "a close, on Runtime Control";
+                let prepares = if on_control { rc_prepares(&set) } else { &m.prepares };
+                let _swept = refuse(refusal, prepares, &core);
+                let closes = Closes(core);
+                let prepared = on_a_thread(move || {
+                    let refused = match how {
+                        "a drop" => {
+                            std::mem::forget(closes);
+                            route.prepare_raw("ping", &[0xA0], None, false, move |_| drop(set))
+                        }
+                        "a close" => {
+                            let r = route
+                                .prepare_raw("ping", &[0xA0], None, false, move |_| drop(closes));
+                            drop(set);
+                            r
+                        }
+                        _ => set.prepare_rc_raw("ping", &[0xA0], None, move |_| drop(closes)),
+                    };
+                    let closed = m.released.load(Ordering::SeqCst);
+                    (refused.map(drop).map_err(|f| f.code()), closed)
+                });
+                let code = match refusal {
+                    "malformed" => ErrorCode::Module,
+                    _ => ErrorCode::NotReady,
+                };
+                assert_eq!(prepared.recv_timeout(HUNG), Ok((Err(code), 1)), "{refusal}, {how}");
+            }
+        }
+    }
+
+    /// No close and no destroy waits for what a refused handler captured, whose drop is on another thread.
+    #[test]
+    fn no_close_waits_for_what_a_refused_handler_captured() {
+        struct Blocks(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+        impl Drop for Blocks {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+                let _ = self.1.recv_timeout(4 * HUNG);
+            }
+        }
+        let mut waited = Vec::new();
+        for case in 0..12 {
+            let (refusal, on_route, destroys) = (REFUSALS[case % 3], case % 2 == 0, case >= 6);
+            if refusal == "swept" && destroys {
+                // Destroy waits for the preparation's use before it sweeps.
+                continue;
+            }
+            let (set, route, m) = leaked_set();
+            let prepares = if on_route { &m.prepares } else { rc_prepares(set) };
+            let swept = refuse(refusal, prepares, &set.core);
+            let (dropping_tx, dropping) = std::sync::mpsc::channel();
+            let (gate_tx, gate) = std::sync::mpsc::channel();
+            let blocks = Blocks(dropping_tx, gate);
+            let prepared = on_a_thread(move || {
+                let r = match on_route {
+                    true => route.prepare_raw("ping", &[0xA0], None, false, move |_| drop(blocks)),
+                    false => set.prepare_rc_raw("ping", &[0xA0], None, move |_| drop(blocks)),
+                };
+                r.map(drop).is_err()
+            });
+            dropping.recv_timeout(HUNG).expect("the handler was not dropped");
+            let over = match (refusal, destroys) {
+                ("swept", _) => swept,
+                (_, false) => on_a_thread(|| set.close()),
+                _ => on_a_thread(|| {
+                    set.core.fail.bindings.end(&ServiceThread::new("mock"), &ReleaseSet::new());
+                }),
+            };
+            if over.recv_timeout(HUNG).is_err() {
+                waited.push((
+                    refusal,
+                    ["Runtime Control", "a route"][usize::from(on_route)],
+                    destroys,
+                ));
+            }
+            drop(gate_tx);
+            assert_eq!(prepared.recv_timeout(HUNG), Ok(true));
+        }
+        assert!(waited.is_empty(), "{waited:#?}");
     }
 
     thread_local! {
