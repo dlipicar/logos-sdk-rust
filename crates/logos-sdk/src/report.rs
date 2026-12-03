@@ -20,7 +20,7 @@ use crate::abi::{
     LogosAsyncOptions, LogosResponseOwner, LogosResult, LogosRuntimeControlBinding,
 };
 use crate::cbor;
-use crate::failure::ErrorCode;
+use crate::failure::{ErrorCode, Failure};
 use crate::panic;
 use crate::runtime_control::logos::runtime_control::{Reason, ReportFailureRequest};
 use crate::service::{CompletionGuard, ServiceThread, is_in_completion, is_in_rc_end_callback};
@@ -194,11 +194,45 @@ impl Drop for PinnedCallSlot {
 /// The next prepared call's id. One sequence for every set, so that a completion's mark names its call.
 static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
+/// One call's preparation, from before the binding's `prepare_call`. Dropped, it is over.
+pub(crate) struct Preparing<'a> {
+    set: &'a ReleaseSet,
+    pub(crate) id: u64,
+}
+
+impl Preparing<'_> {
+    /// Adds the call that was prepared. After a sweep that began meanwhile the call is released instead,
+    /// unsubmitted, and refused: the sweep waits for that, unless it ran on this thread.
+    pub(crate) fn register(self, call: LogosAsyncCall) -> Result<(), Failure> {
+        let slot = PinnedCallSlot::new(call);
+        {
+            let mut g = self.set.lock();
+            if !g.swept {
+                g.live.insert(self.id, slot);
+                return Ok(());
+            }
+        }
+        slot.release_once();
+        Err(swept())
+    }
+}
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.set.lock().preparing.retain(|(id, _)| *id != self.id);
+        self.set.changed.notify_all();
+    }
+}
+
+fn swept() -> Failure {
+    Failure::new(ErrorCode::NotReady, "the route set is being closed")
+}
+
 /// Per-instance set of live prepared calls (Fable S7: one releaser per entry, swept at destroy).
 pub struct ReleaseSet {
     calls: Mutex<Calls>,
-    /// A release returned.
-    released: Condvar,
+    /// A release or a prepare returned.
+    changed: Condvar,
     /// The workers whose own handler closed the route set, which could not wait for them.
     workers: Mutex<Vec<Arc<Worker>>>,
 }
@@ -208,6 +242,10 @@ struct Calls {
     live: HashMap<u64, Arc<PinnedCallSlot>>,
     /// The calls whose release has begun and has not returned, and the thread it runs on.
     releasing: Vec<(u64, ThreadId)>,
+    /// The same of those being prepared.
+    preparing: Vec<(u64, ThreadId)>,
+    /// A sweep has begun: no call is added.
+    swept: bool,
     #[cfg(test)]
     waiting: usize,
 }
@@ -227,7 +265,7 @@ impl Default for ReleaseSet {
 impl ReleaseSet {
     /// Creates an empty release set.
     pub fn new() -> Self {
-        ReleaseSet { calls: Mutex::default(), released: Condvar::new(), workers: Mutex::default() }
+        ReleaseSet { calls: Mutex::default(), changed: Condvar::new(), workers: Mutex::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Calls> {
@@ -238,8 +276,15 @@ impl ReleaseSet {
         NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) fn register_call(&self, id: u64, call: LogosAsyncCall) {
-        self.insert(id, PinnedCallSlot::new(call));
+    /// Begins a call's preparation. Refused once a sweep has begun.
+    pub(crate) fn prepare(&self) -> Result<Preparing<'_>, Failure> {
+        let mut g = self.lock();
+        if g.swept {
+            return Err(swept());
+        }
+        let id = self.alloc_id();
+        g.preparing.push((id, std::thread::current().id()));
+        Ok(Preparing { set: self, id })
     }
 
     pub(crate) fn submit_id(&self, id: u64) {
@@ -279,16 +324,17 @@ impl ReleaseSet {
     fn release_taken(&self, id: u64, slot: &PinnedCallSlot) {
         slot.release_once();
         self.lock().releasing.retain(|(i, _)| *i != id);
-        self.released.notify_all();
+        self.changed.notify_all();
     }
 
     /// Releases every prepared call still in the set (destroy step 4, IF l.2005), and waits for the
-    /// releases that run on other threads: a detached lane's job may be in one. Never for this thread's
-    /// own, which go on when this returns.
+    /// releases and prepares that run on other threads: a detached lane's job may be in one. Never for this
+    /// thread's own, which go on when this returns. No call is prepared any more.
     pub fn sweep(&self) {
         let me = std::thread::current().id();
         let remaining: Vec<(u64, Arc<PinnedCallSlot>)> = {
             let mut g = self.lock();
+            g.swept = true;
             let remaining: Vec<_> = g.live.drain().collect();
             g.releasing.extend(remaining.iter().map(|(id, _)| (*id, me)));
             remaining
@@ -301,8 +347,8 @@ impl ReleaseSet {
         {
             g.waiting += 1;
         }
-        while g.releasing.iter().any(|(_, thread)| *thread != me) {
-            g = self.released.wait(g).unwrap_or_else(|p| p.into_inner());
+        while g.releasing.iter().chain(&g.preparing).any(|(_, thread)| *thread != me) {
+            g = self.changed.wait(g).unwrap_or_else(|p| p.into_inner());
         }
         #[cfg(test)]
         {
@@ -331,7 +377,7 @@ impl ReleaseSet {
         }
     }
 
-    /// The sweeps that wait for another thread's release.
+    /// The sweeps that wait for another thread.
     #[cfg(test)]
     pub(crate) fn waiting_sweeps(&self) -> usize {
         self.lock().waiting

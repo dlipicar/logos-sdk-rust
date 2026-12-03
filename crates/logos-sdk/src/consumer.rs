@@ -54,8 +54,8 @@ thread_local! {
     static ACTIVE_ROUTES: Marks = const { Marks::new() };
 
     /// The subscription whose handler this thread is executing, which may unsubscribe it (IF
-    /// l.1934-1940), or null: the innermost handler's alone. Only its address says which one it is: identifiers are the Runtime's,
-    /// any value is one, and two routes may have equal ones.
+    /// l.1934-1940), or null: the innermost handler's alone. Only its address says which one it is:
+    /// identifiers are the Runtime's, any value is one, and two routes may have equal ones.
     static ACTIVE_SUB: Cell<*const SubShared> = const { Cell::new(std::ptr::null()) };
 }
 
@@ -1157,7 +1157,8 @@ impl Route {
         let c_method = CString::new(method)
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
         let _operation = self.inner.begin_operation()?;
-        let call_id = self.inner.releases.alloc_id();
+        let preparing = self.inner.releases.prepare()?;
+        let call_id = preparing.id;
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.inner.fail),
@@ -1205,7 +1206,11 @@ impl Route {
             unsafe { drop(Box::from_raw(cb_ptr)) };
             return Err(f);
         }
-        self.inner.releases.register_call(call_id, raw_call);
+        if let Err(f) = preparing.register(raw_call) {
+            // SAFETY: the call was released unsubmitted, so its completion never runs.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            return Err(f);
+        }
         Ok(PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id,
@@ -1690,7 +1695,8 @@ impl RouteSet {
         self.check_open()?;
         let c_method = CString::new(method)
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
-        let call_id = self.releases.alloc_id();
+        let preparing = self.releases.prepare()?;
+        let call_id = preparing.id;
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.fail),
@@ -1738,7 +1744,11 @@ impl RouteSet {
             unsafe { drop(Box::from_raw(cb_ptr)) };
             return Err(f);
         }
-        self.releases.register_call(call_id, raw_call);
+        if let Err(f) = preparing.register(raw_call) {
+            // SAFETY: the call was released unsubmitted, so its completion never runs.
+            unsafe { drop(Box::from_raw(cb_ptr)) };
+            return Err(f);
+        }
         Ok(PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id,
@@ -2136,7 +2146,8 @@ mod tests {
         // Case 1: drop/release inside completion callback (simulating in-place-polling executor!).
         let holder: Arc<Mutex<Option<PreparedCall>>> = Arc::new(Mutex::new(None));
         let holder_cb = Arc::clone(&holder);
-        let id1 = rels.alloc_id();
+        let preparing = rels.prepare().unwrap();
+        let id1 = preparing.id;
         CASE_1.store(id1, Ordering::SeqCst);
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             fail: Arc::new(FailState::new()),
@@ -2159,7 +2170,7 @@ mod tests {
             }))
             .cast::<c_void>(),
         };
-        rels.register_call(id1, raw1);
+        preparing.register(raw1).unwrap();
         let pc1 = PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id: id1,
@@ -2174,7 +2185,8 @@ mod tests {
         rels.submit_id(id1);
 
         // Case 3 & 4: forgotten call + cancel -> swept cleanly by `ReleaseSet::sweep()`.
-        let id2 = rels.alloc_id();
+        let preparing = rels.prepare().unwrap();
+        let id2 = preparing.id;
         let raw2 = LogosAsyncCall {
             vtable: &M_VT,
             state: Box::into_raw(Box::new(MockCall {
@@ -2188,7 +2200,7 @@ mod tests {
             }))
             .cast::<c_void>(),
         };
-        rels.register_call(id2, raw2);
+        preparing.register(raw2).unwrap();
         let pc2 = PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id: id2,
@@ -2237,6 +2249,7 @@ mod tests {
         unsubscribed: Mutex<Vec<LogosSubscriptionId>>,
         /// What a call runs while it is in progress.
         in_call: Box<dyn Fn() + Send + Sync>,
+        prepares: MockPrepares,
     }
 
     impl MockRoute {
@@ -2348,12 +2361,14 @@ mod tests {
         _: *const u8,
         _: usize,
         _: *const LogosAsyncOptions,
-        _: *const LogosAsyncCallbacks,
-        _: *mut LogosAsyncCall,
+        callbacks: *const LogosAsyncCallbacks,
+        out: *mut LogosAsyncCall,
     ) -> LogosResult {
         // SAFETY: a test's handle.
-        unsafe { mock(route).during(pause) };
-        refused()
+        let m = unsafe { mock(route) };
+        m.during(pause);
+        // SAFETY: the SDK's pointers.
+        unsafe { m.prepares.prepare(callbacks, out) }
     }
 
     unsafe extern "C" fn mock_observe_end(
@@ -2411,6 +2426,7 @@ mod tests {
             unsubscribe_failures: AtomicUsize::new(0),
             unsubscribed: Mutex::default(),
             in_call: Box::new(in_call),
+            prepares: MockPrepares::default(),
         }));
         let handle = LogosRouteHandle {
             vtable: &MOCK_ROUTE,
@@ -3119,8 +3135,21 @@ mod tests {
         assert!(returned.load(Ordering::SeqCst), "released while a handler ran");
     }
 
-    // A Runtime Control binding that materializes one route, after it ran its state.
-    struct MockControl(LogosRouteHandle, Box<dyn Fn()>);
+    // A Runtime Control binding that materializes one route, after it ran its state, and prepares calls.
+    struct MockControl(LogosRouteHandle, Box<dyn Fn()>, MockPrepares);
+
+    unsafe extern "C" fn mock_rc_prepare(
+        rc: *const LogosRuntimeControlBinding,
+        _: *const c_char,
+        _: *const u8,
+        _: usize,
+        _: *const LogosAsyncOptions,
+        callbacks: *const LogosAsyncCallbacks,
+        out: *mut LogosAsyncCall,
+    ) -> LogosResult {
+        // SAFETY: the binding's state is the test's `MockControl`, and the rest is the SDK's.
+        unsafe { (*(*rc).state.cast::<MockControl>()).2.prepare(callbacks, out) }
+    }
 
     unsafe extern "C" fn mock_materialize(
         rc: *const LogosRuntimeControlBinding,
@@ -3150,7 +3179,7 @@ mod tests {
             materialize_route: Some(mock_materialize),
             connect_remote: None,
             release: None,
-            prepare_call: None,
+            prepare_call: Some(mock_rc_prepare),
             observe_subscription_end: None,
         };
 
@@ -3178,6 +3207,7 @@ mod tests {
                     s.get().unwrap().close();
                 }
             }),
+            MockPrepares::default(),
         );
         let rc = LogosRuntimeControlBinding {
             vtable: &MOCK_CONTROL,
@@ -3204,7 +3234,8 @@ mod tests {
     /// A set over a binding that materializes one route, which lives as long as the test.
     fn owned_set() -> (RouteSet, Route, &'static MockRoute) {
         let (handle, m) = mock_handle(|| {});
-        let control = Box::leak(Box::new(MockControl(handle, Box::new(|| {}))));
+        let control = MockControl(handle, Box::new(|| {}), MockPrepares::default());
+        let control = Box::leak(Box::new(control));
         let state = (&raw mut *control).cast::<c_void>();
         let rc = Box::leak(Box::new(LogosRuntimeControlBinding { vtable: &MOCK_CONTROL, state }));
         let set = mock_set(rc);
@@ -3296,12 +3327,48 @@ mod tests {
         release: Some(mock_release_call),
     };
 
+    /// A binding's or route's `prepare_call`: refused until a test sets what it runs.
+    #[derive(Default)]
+    struct MockPrepares {
+        during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        made: Mutex<Vec<&'static MockCall>>,
+    }
+
+    impl MockPrepares {
+        unsafe fn prepare(
+            &self,
+            callbacks: *const LogosAsyncCallbacks,
+            out: *mut LogosAsyncCall,
+        ) -> LogosResult {
+            let Some(during) = self.during.lock().unwrap().take() else {
+                return refused();
+            };
+            during();
+            let c: &'static MockCall = Box::leak(Box::default());
+            self.made.lock().unwrap().push(c);
+            let state = (&raw const *c).cast_mut().cast::<c_void>();
+            // SAFETY: the SDK's pointers, per caller contract.
+            unsafe {
+                *c.callbacks.lock().unwrap() = Some(callbacks.read());
+                out.write(LogosAsyncCall { vtable: &MOCK_CALL, state });
+            }
+            LogosResult::OK
+        }
+    }
+
+    /// The `prepare_call`s of the set's binding.
+    fn rc_prepares(set: &RouteSet) -> &'static MockPrepares {
+        // SAFETY: the set is of `owned_set`, whose binding and state are leaked.
+        unsafe { &(*(*set.rc()).state.cast::<MockControl>()).2 }
+    }
+
     fn mock_prepare_on(
         set: &RouteSet,
         on_done: impl FnOnce(RawCallResult) + Send + 'static,
     ) -> (PreparedCall, &'static MockCall) {
         let c: &'static MockCall = Box::leak(Box::default());
-        let call_id = set.releases.alloc_id();
+        let preparing = set.releases.prepare().unwrap();
+        let call_id = preparing.id;
         let user_data = Box::into_raw(Box::new(CompletionBox {
             call_id,
             fail: Arc::clone(&set.fail),
@@ -3314,7 +3381,7 @@ mod tests {
             user_data: user_data.cast::<c_void>(),
         });
         let state = (&raw const *c).cast_mut().cast::<c_void>();
-        set.releases.register_call(call_id, LogosAsyncCall { vtable: &MOCK_CALL, state });
+        preparing.register(LogosAsyncCall { vtable: &MOCK_CALL, state }).unwrap();
         let inner = PreparedCallInner {
             call_id,
             releases: Arc::clone(&set.releases),
@@ -3479,6 +3546,93 @@ mod tests {
         let release = on_a_thread(|| drop(call));
         assert_eq!(release.recv_timeout(HUNG), Ok(()), "it waited for its own thread");
         assert_eq!(m.released.load(Ordering::SeqCst), 1);
+    }
+
+    /// [SPEC INTERFACE l.2005, l.1956-1961] A prepare that the close meets in progress, a detached lane's job's
+    /// for one: the close waits for it before it releases the routes, and its call is released and refused.
+    #[test]
+    fn a_close_releases_a_call_prepared_meanwhile() {
+        for by_route in [true, false] {
+            let (set, route, m) = leaked_set();
+            let prepares = if by_route { &m.prepares } else { rc_prepares(set) };
+            let (entered_tx, entered) = std::sync::mpsc::channel();
+            let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+            let (released_tx, released) = std::sync::mpsc::channel();
+            *prepares.during.lock().unwrap() = Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                let _ = gate.recv_timeout(HUNG);
+                released_tx.send(m.released.load(Ordering::SeqCst)).unwrap();
+            }));
+            let r = route.clone();
+            let prepared = on_a_thread(move || match by_route {
+                true => r.prepare_raw("ping", &[0xA0], None, false, |_| {}),
+                false => set.prepare_rc_raw("ping", &[0xA0], None, |_| {}),
+            });
+            entered.recv_timeout(HUNG).unwrap();
+            let close = on_a_thread(|| set.close());
+            // It waits in the sweep, or went on to the route.
+            until("the close did not begin", || {
+                set.releases.waiting_sweeps() > 0
+                    || m.released.load(Ordering::SeqCst) > 0
+                    || (by_route && route.inner.released.load(Ordering::SeqCst))
+            });
+            drop(gate_tx);
+            let prepared = prepared.recv_timeout(HUNG).unwrap();
+            assert_eq!(close.recv_timeout(HUNG), Ok(()));
+            let c = prepares.made.lock().unwrap()[0];
+            assert_eq!(c.released.load(Ordering::SeqCst), 1, "the call was left behind");
+            assert_eq!(released.recv_timeout(HUNG), Ok(0), "the route went first");
+            assert_eq!(m.released.load(Ordering::SeqCst), 1);
+            assert_eq!(prepared.map(drop).map_err(|f| f.code()), Err(ErrorCode::NotReady));
+            assert_eq!(c.releases_begun.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// [SPEC INTERFACE l.2005] Nor is a call prepared between the sweep and the release of the routes.
+    #[test]
+    fn a_close_that_swept_lets_nobody_prepare() {
+        let (set, first, _) = leaked_set();
+        let route = set.materialize("r", [0; 32], &[0xA0], None).unwrap();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        // The release of the first route waits for this.
+        let on_event: EventCallback = Box::new(move |_| {
+            entered_tx.send(()).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(HUNG);
+        });
+        let sub = first.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        sub.inner.push_event(vec![0xA0]);
+        entered.recv_timeout(HUNG).unwrap();
+        let close = on_a_thread(|| set.close());
+        until("no release", || first.inner.released.load(Ordering::SeqCst));
+        let m = unsafe { mock(route.inner.raw) };
+        *m.prepares.during.lock().unwrap() = Some(Box::new(|| {}));
+        let late = route.prepare_raw("ping", &[0xA0], None, false, |_| {});
+        assert_eq!(late.map(drop).map_err(|f| f.code()), Err(ErrorCode::NotReady));
+        assert!(m.prepares.made.lock().unwrap().is_empty(), "the Runtime was asked");
+        drop(gate_tx);
+        assert_eq!(close.recv_timeout(HUNG), Ok(()));
+    }
+
+    /// A close inside a prepare cannot wait for it: its call is released as soon as it is there, and nobody
+    /// gets it.
+    #[test]
+    fn a_close_inside_a_prepare_discards_its_call() {
+        let (set, _route, m) = leaked_set();
+        let prepares = rc_prepares(set);
+        *prepares.during.lock().unwrap() = Some(Box::new(|| set.close()));
+        let state = Arc::new(());
+        let held = Arc::clone(&state);
+        let prepared = on_a_thread(move || {
+            let r = set.prepare_rc_raw("ping", &[0xA0], None, move |_| drop(held));
+            r.map(drop).map_err(|f| f.code())
+        });
+        assert_eq!(prepared.recv_timeout(HUNG), Ok(Err(ErrorCode::NotReady)));
+        let c = prepares.made.lock().unwrap()[0];
+        assert_eq!(c.released.load(Ordering::SeqCst), 1);
+        assert_eq!(m.released.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&state), 1, "the callback's state is still there");
     }
 
     /// [SPEC INTERFACE l.1956-1961] A close inside a handler cannot wait for that handler. A later one from
