@@ -27,7 +27,7 @@ use crate::schema;
 use crate::service::{
     CompletionGuard, ServiceThread, is_in_any_completion, is_in_completion, is_in_rc_end_callback,
 };
-use crate::threads;
+use crate::threads::{self, Worker};
 use crate::typed::{self, BoundedText, Typed};
 use crate::wipe::{Sensitive, Wipe};
 use std::cell::Cell;
@@ -39,7 +39,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
-use std::thread::{JoinHandle, ThreadId};
+use std::thread::ThreadId;
 
 /// [DECISIONS G339] Default subscription delivery queue bound (1024 waiting events).
 pub const MAX_SUBSCRIPTION_DELIVERIES: usize = 1024;
@@ -520,7 +520,7 @@ struct SubShared {
     end_fired: AtomicBool,
     queue: Mutex<SubQueue>,
     cv: Condvar,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: Arc<Worker>,
 }
 
 impl SubShared {
@@ -574,7 +574,7 @@ impl SubShared {
         if asks {
             self.ask_runtime()?;
         }
-        self.join_worker();
+        self.worker.join();
         Ok(())
     }
 
@@ -583,20 +583,7 @@ impl SubShared {
     fn stop(&self) {
         self.lock_queue().close();
         self.cv.notify_all();
-        self.join_worker();
-    }
-
-    /// Waits for the worker's end, if this is no handler of the subscription's.
-    fn join_worker(&self) {
-        if self.in_own_handler() {
-            return;
-        }
-        let h = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(handle) = h {
-            if handle.thread().id() != std::thread::current().id() {
-                let _ = handle.join();
-            }
-        }
+        self.worker.join();
     }
 
     /// Ends the subscription past its bound: at the Runtime too, unless the author asks it already.
@@ -996,6 +983,10 @@ impl RouteInner {
         };
         for s in subs {
             s.stop();
+            if s.worker.is_current() {
+                // A set closed by the subscription's own handler: a later close waits for it.
+                self.releases.keep_worker(Arc::clone(&s.worker));
+            }
         }
         // SAFETY: `self.raw` is pinned and `release` waits for all active handlers/end callbacks.
         let release_fn = unsafe { (*(*self.raw).vtable).release };
@@ -1382,14 +1373,14 @@ impl Route {
                 unsubscription: Unsubscription::Open,
             }),
             cv: Condvar::new(),
-            worker: Mutex::new(None),
+            worker: Arc::default(),
         });
         // The worker comes first, so a failure to start it leaves nothing to undo at the Runtime.
         let sub_for_loop = Arc::clone(&placeholder_sub);
         let handle = threads::start(format!("lcn-sub-{}", self.inner.id), move || {
             subscription_delivery_loop(sub_for_loop);
         })?;
-        *placeholder_sub.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        placeholder_sub.worker.set(handle);
         // An event that arrives inside `subscribe` already reaches the queue. The worker begins with
         // it once the id is known.
         let cb_ptr =
@@ -1957,14 +1948,20 @@ impl RouteSet {
     /// the service thread before returning (IF l.1956-1961, l.2005). Idempotent: a later close waits for
     /// the first one's end. It does not where the first may wait for it, which is on the first one's own
     /// thread, in an event, end or completion handler, and on the set's service thread.
+    ///
+    /// Inside an event handler or a subscription's end handler it does not wait for the handler it runs
+    /// in. A later close from outside does.
     pub fn close(&self) {
         let me = std::thread::current().id();
-        {
+        let first = {
             let mut g = self.lock_closing();
             match g.closer {
-                None => g.closer = Some(me),
+                None => {
+                    g.closer = Some(me);
+                    true
+                }
                 Some(closer) => {
-                    if g.done || closer == me || self.may_be_waited_for() {
+                    if !g.done && (closer == me || self.may_be_waited_for()) {
                         return;
                     }
                     #[cfg(test)]
@@ -1974,10 +1971,19 @@ impl RouteSet {
                     while !g.done {
                         g = self.closing_done.wait(g).unwrap_or_else(|p| p.into_inner());
                     }
-                    return;
+                    false
                 }
             }
+        };
+        if first {
+            self.close_first();
         }
+        if !self.may_be_waited_for() {
+            self.releases.join_workers();
+        }
+    }
+
+    fn close_first(&self) {
         let _first = FirstClose(self);
         // 1. Drain handed-off releases on service thread, then sweep remaining prepared calls.
         self.service.shutdown_and_join();
@@ -2841,8 +2847,7 @@ mod tests {
             entered.recv_timeout(HUNG).unwrap();
             if own {
                 // No release before the worker has ended by itself: one would empty the queue.
-                let worker = sub.inner.worker.lock().unwrap().take().unwrap();
-                worker.join().unwrap();
+                sub.inner.worker.join();
             } else {
                 let s = sub.clone();
                 let unsubscribes = std::thread::spawn(move || s.unsubscribe());
@@ -3401,6 +3406,63 @@ mod tests {
         assert_eq!(m.released.load(Ordering::SeqCst), 1);
     }
 
+    /// [SPEC INTERFACE l.1956-1961] A close inside a handler cannot wait for that handler. A later one from
+    /// outside does, and so does one that comes while somebody else waits for it.
+    #[test]
+    fn a_later_close_waits_for_the_handler_that_closed() {
+        for in_end in [false, true] {
+            let (set, route, m) = leaked_set();
+            let (closed_tx, closed) = std::sync::mpsc::channel();
+            let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+            let returned = Arc::new(AtomicBool::new(false));
+            let (gate, done) = (Mutex::new(gate), Arc::clone(&returned));
+            let body = move || {
+                set.close();
+                closed_tx.send(m.released.load(Ordering::SeqCst)).unwrap();
+                // One under a completion's mark waits for nobody: this handler may wait for it.
+                let marked = on_a_thread(move || {
+                    let _mark = CompletionGuard::enter(u64::MAX);
+                    set.close();
+                });
+                marked.recv_timeout(HUNG).expect("it waited for the handler that waits for it");
+                let _ = gate.lock().unwrap().recv_timeout(HUNG);
+                done.store(true, Ordering::SeqCst);
+            };
+            let sub = if in_end {
+                let on_end: SubscriptionEndCallback = Box::new(move |_| body());
+                let sub = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), Some(on_end));
+                let sub = sub.unwrap();
+                sub.inner.signal_runtime_end(ErrorCode::NotReady);
+                sub
+            } else {
+                let on_event: EventCallback = Box::new(move |_| body());
+                let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+                sub.inner.push_event(vec![0xA0]);
+                sub
+            };
+            assert_eq!(closed.recv_timeout(HUNG), Ok(1), "its close released the route");
+            let closers = [(); 2].map(|()| {
+                let returned = Arc::clone(&returned);
+                on_a_thread(move || {
+                    set.close();
+                    returned.load(Ordering::SeqCst)
+                })
+            });
+            let early = loop {
+                match closers.iter().find_map(|c| c.try_recv().ok()) {
+                    Some(returned) => break Some(returned),
+                    None if sub.inner.worker.is_being_joined() => break None,
+                    None => std::thread::yield_now(),
+                }
+            };
+            assert_eq!(early, None, "it returned before the handler did");
+            drop(gate_tx);
+            for closer in closers {
+                assert_eq!(closer.recv_timeout(HUNG), Ok(true));
+            }
+        }
+    }
+
     /// [G611, G612] A panic in any of a consumer's handlers fails the instance.
     #[test]
     fn a_handler_panic_fails_the_instance() {
@@ -3479,8 +3541,7 @@ mod tests {
 
         sub.inner.push_event(vec![0xA0]);
         sub.inner.signal_runtime_end(ErrorCode::NotReady);
-        let worker = sub.inner.worker.lock().unwrap().take().unwrap();
-        worker.join().unwrap();
+        sub.inner.worker.join();
         assert!(sub.inner.end_fired.load(Ordering::SeqCst), "the subscription ended");
 
         let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };

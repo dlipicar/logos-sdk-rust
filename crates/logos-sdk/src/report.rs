@@ -24,6 +24,7 @@ use crate::failure::ErrorCode;
 use crate::panic;
 use crate::runtime_control::logos::runtime_control::{Reason, ReportFailureRequest};
 use crate::service::{CompletionGuard, ServiceThread, is_in_rc_end_callback};
+use crate::threads::Worker;
 use crate::typed::{BoundedText, Encode};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -196,6 +197,8 @@ pub struct ReleaseSet {
     calls: Mutex<Calls>,
     /// A release returned.
     released: Condvar,
+    /// The workers whose own handler closed the route set, which could not wait for them.
+    workers: Mutex<Vec<Arc<Worker>>>,
 }
 
 #[derive(Default)]
@@ -222,7 +225,12 @@ impl Default for ReleaseSet {
 impl ReleaseSet {
     /// Creates an empty release set.
     pub fn new() -> Self {
-        ReleaseSet { next_id: AtomicU64::new(1), calls: Mutex::default(), released: Condvar::new() }
+        ReleaseSet {
+            next_id: AtomicU64::new(1),
+            calls: Mutex::default(),
+            released: Condvar::new(),
+            workers: Mutex::default(),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Calls> {
@@ -302,6 +310,19 @@ impl ReleaseSet {
         #[cfg(test)]
         {
             g.waiting -= 1;
+        }
+    }
+
+    /// Keeps the worker thread this is for a later [`join_workers`](Self::join_workers).
+    pub(crate) fn keep_worker(&self, worker: Arc<Worker>) {
+        self.workers.lock().unwrap_or_else(|p| p.into_inner()).push(worker);
+    }
+
+    /// Waits for the workers that were kept. Everybody who calls it does.
+    pub(crate) fn join_workers(&self) {
+        let workers = self.workers.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        for worker in workers {
+            worker.join();
         }
     }
 

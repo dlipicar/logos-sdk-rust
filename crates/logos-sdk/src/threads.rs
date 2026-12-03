@@ -1,7 +1,8 @@
 //! The start of the SDK's threads that an author asks for: a lane's workers, a subscription's.
 
 use crate::failure::Failure;
-use std::thread::JoinHandle;
+use std::sync::{Mutex, OnceLock};
+use std::thread::{JoinHandle, ThreadId};
 
 #[cfg(test)]
 thread_local! {
@@ -12,6 +13,43 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn fail_start(n: usize) {
     FAIL_COUNTDOWN.with(|c| c.set(n));
+}
+
+/// A subscription's worker thread, for those who wait for its end.
+#[derive(Default)]
+pub(crate) struct Worker {
+    thread: OnceLock<ThreadId>,
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Worker {
+    /// Once, before the thread runs any of the author's code.
+    pub(crate) fn set(&self, handle: JoinHandle<()>) {
+        let _ = self.thread.set(handle.thread().id());
+        *self.handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+    }
+
+    /// Whether this is the worker thread.
+    pub(crate) fn is_current(&self) -> bool {
+        self.thread.get() == Some(&std::thread::current().id())
+    }
+
+    /// Waits for the thread's end. On the thread itself it returns at once.
+    pub(crate) fn join(&self) {
+        if self.is_current() {
+            return;
+        }
+        // Held while it waits, so that whoever comes second waits too.
+        let mut handle = self.handle.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(h) = handle.take() {
+            let _ = h.join();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_being_joined(&self) -> bool {
+        self.handle.try_lock().is_err()
+    }
 }
 
 /// Starts the thread `name`.
