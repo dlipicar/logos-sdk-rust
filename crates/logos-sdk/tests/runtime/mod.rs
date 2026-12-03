@@ -35,6 +35,8 @@ pub const HUNG: Duration = Duration::from_secs(10);
 
 // The Runtime's side ---------------------------------------------------------------------------
 
+type During = Box<dyn FnOnce() + Send>;
+
 /// One instance's Runtime: the state of its Runtime Control binding and invocation access, which
 /// the module reaches too. Leaked, so a use after destroy is counted rather than undefined.
 pub struct Runtime {
@@ -67,7 +69,7 @@ pub struct Runtime {
     /// The Runtime's operation, by name, that counts as waiting and waits for the gate, once.
     pub holds: Mutex<Option<&'static str>>,
     /// What the Runtime's operation, by name, runs first, once.
-    pub during: Mutex<Option<(&'static str, Box<dyn FnOnce() + Send>)>>,
+    pub during: Mutex<Option<(&'static str, During)>>,
     /// The last subscription's handler and its state, until the route's release.
     pub subscriber: Mutex<Option<(LogosEventHandler, usize)>>,
     /// What a module gives the test for its threads that outlive it.
