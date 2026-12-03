@@ -172,6 +172,16 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
 - A route's event handlers and end handlers may not operate on that route (`NOT_READY`), except that an
   event handler may unsubscribe its own subscription. To end another one, do it after the handler
   returned (IF l.1937).
+- **Do not close a `RouteSet`, or drop the last reference to it, inside an event or end handler of one of its
+  routes** (IF l.1485). Close it in your `destroy`, and give a handler a `Weak` of it. What the SDK does:
+  - `Route::release()` there is deferred: the set's service thread runs it, or a confined module's module
+    thread. Dropping a `Route` releases nothing, because its set keeps the route until `close()`.
+  - `RouteSet::close()`, which a set's drop runs, is neither refused nor deferred. In an event handler or a
+    subscription's end handler it releases the routes at once, and does not wait for the handler it runs in.
+    A later `close()`, the one in your `destroy` included, returns at once, so `_MODULE_destroy` may return
+    while that handler still runs.
+  - In a route's end handler, which runs inside the Runtime's callback, it is undefined: the Runtime's release
+    waits for active callbacks, and may wait for this one forever.
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
   drains queued events and ends the subscription with `MODULE_ERROR`.
 - An unsubscription discards the events that are still queued (IF l.1408): no handler of that subscription
