@@ -29,7 +29,7 @@ use crate::threads;
 use crate::typed::{self, BoundedText, Typed};
 use crate::wipe::{Sensitive, Wipe};
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -689,9 +689,10 @@ struct RouteInner {
     /// The instance's: a panic in one of the route's handlers fails it.
     fail: Arc<FailState>,
     on_end: Option<RouteEndCallback>,
-    /// No `HashMap`: making one may panic for want of random bytes, and the Runtime's handle has no owner
-    /// that releases it before this value exists.
-    subs: Mutex<BTreeMap<LogosSubscriptionId, Arc<SubShared>>>,
+    /// Every subscription until the release, which waits for their handlers. The identifier of one that
+    /// is gone may be another's later. Making the list cannot panic, and must not: the Runtime's handle
+    /// has no owner that releases it before this value exists.
+    subs: Mutex<Vec<Arc<SubShared>>>,
     /// Keeps raw user_data pointer for `observe_end` / `observe_subscription_end` alive until
     /// `raw_release` returns (so the Runtime finishes all end callbacks before we free it!).
     cb_state: Mutex<Option<usize>>,
@@ -760,7 +761,7 @@ unsafe extern "C" fn route_sub_end_trampoline(
             let code = ErrorCode::from_raw(reason).unwrap_or(ErrorCode::Module);
             let sub = {
                 let g = inner.subs.lock().unwrap_or_else(|p| p.into_inner());
-                g.get(&sub_id).cloned()
+                g.iter().rfind(|s| s.id() == sub_id).cloned()
             };
             if let Some(s) = sub {
                 s.signal_runtime_end(code);
@@ -900,7 +901,7 @@ impl RouteInner {
         // Unsubscribe all active subscriptions BEFORE releasing the route handle (IF §2.5).
         let subs: Vec<Arc<SubShared>> = {
             let mut g = self.subs.lock().unwrap_or_else(|p| p.into_inner());
-            std::mem::take(&mut *g).into_values().collect()
+            std::mem::take(&mut *g)
         };
         for s in subs {
             let _ = s.unsubscribe_and_stop();
@@ -1336,7 +1337,7 @@ impl Route {
             .subs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(sub_id, Arc::clone(&placeholder_sub));
+            .push(Arc::clone(&placeholder_sub));
         Ok(Subscription { inner: placeholder_sub })
     }
 
@@ -2640,6 +2641,35 @@ mod tests {
             assert_eq!(entered.try_iter().count(), 0, "a handler began after the unsubscription");
             assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id()]);
         }
+    }
+
+    /// [SPEC INTERFACE §2.5] The release waits for every handler, that of a subscription whose identifier
+    /// another one has got since included.
+    #[test]
+    fn a_release_waits_for_a_handler_whose_identifier_was_reused() {
+        let (route, m) = mock_route(|| {});
+        m.zero_ids.store(true, Ordering::SeqCst);
+        let cell: Arc<Mutex<Option<Subscription>>> = Arc::default();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        let returned = Arc::new(AtomicBool::new(false));
+        let (c, gate, done) = (Arc::clone(&cell), Mutex::new(gate), Arc::clone(&returned));
+        let on_event: EventCallback = Box::new(move |_| {
+            c.lock().unwrap().take().unwrap().unsubscribe().unwrap();
+            entered_tx.send(()).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(HUNG);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            done.store(true, Ordering::SeqCst);
+        });
+        let first = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        *cell.lock().unwrap() = Some(first.clone());
+        first.inner.push_event(vec![0xA0]);
+        entered.recv_timeout(HUNG).unwrap();
+        let second = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None).unwrap();
+        assert_eq!(first.id(), second.id());
+        drop(gate_tx);
+        route.release();
+        assert!(returned.load(Ordering::SeqCst), "released while a handler ran");
     }
 
     // A Runtime Control binding that materializes one route, after it ran its state.
