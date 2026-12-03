@@ -117,7 +117,7 @@ mod imp {
                     })
                 }
                 25 => {
-                    let services = self.services;
+                    let services = self.services.clone();
                     let handle = std::thread::spawn(move || {
                         let _ = services.publish(&ChangedEvent { value: 250 });
                     });

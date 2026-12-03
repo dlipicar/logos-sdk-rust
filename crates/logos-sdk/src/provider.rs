@@ -15,6 +15,7 @@ use crate::abi::{
     LogosRuntimeControlVtable, LogosUtf8View,
 };
 use crate::alloc;
+use crate::bindings::BindingUse;
 use crate::cbor::{self, DecodeOptions, Value};
 use crate::diag;
 use crate::failure::{
@@ -73,8 +74,9 @@ pub struct Caller {
 }
 
 /// The Runtime bindings one module instance received at `_MODULE_init` [SPEC INTERFACE §2.6, §5.2].
-/// Valid until `_MODULE_destroy` returns. Plain handles: safe to copy and share across threads.
-#[derive(Clone, Copy, Debug)]
+/// A clone may be given to any thread. Once the instance is destroyed every operation is refused with
+/// `NOT_READY`; `_MODULE_destroy` waits for those in progress.
+#[derive(Clone, Debug)]
 pub struct Services {
     runtime_control: *const LogosRuntimeControlBinding,
     publish_fn: Option<LogosPublishFn>,
@@ -82,13 +84,12 @@ pub struct Services {
     invocation_access_state: *mut c_void,
     invocation_access_current:
         Option<unsafe extern "C" fn(state: *mut c_void) -> *const LogosInvocationContext>,
-    /// The instance's own `Arc`, as `Arc::as_ptr` gives it.
-    fail: *const FailState,
+    fail: Arc<FailState>,
 }
 
 // SAFETY: The Runtime Control binding, publish callback, and invocation access are owned by the
-// Runtime for the instance's lifetime and are thread-safe by INTERFACE §2.6 and §2.8. `fail` is
-// the instance's, for the same lifetime.
+// Runtime for the instance's lifetime and are thread-safe by INTERFACE §2.6 and §2.8. They are used
+// inside a `BindingUse` only, which none begins after that lifetime.
 unsafe impl Send for Services {}
 // SAFETY: As above.
 unsafe impl Sync for Services {}
@@ -102,22 +103,22 @@ impl Services {
             publish_user_data: input.publish_user_data,
             invocation_access_state: input.invocation_access.state,
             invocation_access_current: input.invocation_access.current,
-            fail: Arc::as_ptr(fail),
+            fail: Arc::clone(fail),
         }
     }
 
     /// The instance's failure state, which a consumer's handlers fail too.
-    pub(crate) fn fail_state(&self) -> Arc<FailState> {
-        // SAFETY: `fail` is the pointer of an `Arc` that the instance holds until destroy returns.
-        unsafe {
-            Arc::increment_strong_count(self.fail);
-            Arc::from_raw(self.fail)
-        }
+    pub(crate) fn fail_state(&self) -> &Arc<FailState> {
+        &self.fail
     }
 
-    /// Raw Runtime Control binding pointer (for consumer bindings in R5).
+    /// Raw Runtime Control binding pointer (for consumer bindings in R5), null once the instance is being
+    /// destroyed. `_MODULE_destroy` does not wait for what the module does with it.
     pub fn runtime_control(&self) -> *const LogosRuntimeControlBinding {
-        self.runtime_control
+        match self.fail.bindings.begin_use() {
+            Ok(_) => self.runtime_control,
+            Err(_) => std::ptr::null(),
+        }
     }
 
     /// Whether the Runtime supplied an instance-wide publish callback.
@@ -134,6 +135,7 @@ impl Services {
         if data.is_empty() {
             return Err(Failure::module("an event payload is one CBOR map"));
         }
+        let _binding = self.fail.bindings.begin_use()?;
         // SAFETY: `publish` and `publish_user_data` were validated at init and remain valid until
         // `_MODULE_destroy` returns; `event_id` is NUL-terminated and `data` has `data.len()` bytes.
         let rc = unsafe {
@@ -157,16 +159,16 @@ impl Services {
         self.publish_encoded(E::EVENT_ID, &bytes)
     }
 
-    fn current_invocation(&self) -> *const LogosInvocationContext {
-        let Some(current) = self.invocation_access_current else {
-            return std::ptr::null();
+    /// The active entry's context, for the use that it comes with.
+    fn active_invocation(
+        &self,
+    ) -> Result<(*const LogosInvocationContext, BindingUse<'_>), Failure> {
+        let binding = self.fail.bindings.begin_use()?;
+        let ctx = match self.invocation_access_current {
+            // SAFETY: `invocation_access` was validated at init and stays valid until destroy returns.
+            Some(current) => unsafe { current(self.invocation_access_state) },
+            None => std::ptr::null(),
         };
-        // SAFETY: `invocation_access` was validated at init and stays valid until destroy returns.
-        unsafe { current(self.invocation_access_state) }
-    }
-
-    fn active_invocation(&self) -> Result<*const LogosInvocationContext, Failure> {
-        let ctx = self.current_invocation();
         if ctx.is_null() {
             return Err(Failure::new(
                 ErrorCode::NotReady,
@@ -175,13 +177,13 @@ impl Services {
         }
         // SAFETY: `ctx` was returned by the Runtime's `invocation_access.current`.
         unsafe { check_invocation_context(ctx)? };
-        Ok(ctx)
+        Ok((ctx, binding))
     }
 
     /// [SPEC INTERFACE §2.9.3] Publishes one pre-encoded CBOR event in the active invocation's
     /// scope.
     pub fn publish_scoped_encoded(&self, event_id: &CStr, data: &[u8]) -> Result<(), Failure> {
-        let ctx = self.active_invocation()?;
+        let (ctx, _binding) = self.active_invocation()?;
         if data.is_empty() {
             return Err(Failure::module("an event payload is one CBOR map"));
         }
@@ -204,14 +206,9 @@ impl Services {
     /// [SPEC INTERFACE §2.9.3] Whether the active provider entry's invocation has been cancelled;
     /// `false` outside a provider entry.
     pub fn is_cancelled(&self) -> bool {
-        let ctx = self.current_invocation();
-        if ctx.is_null() {
+        let Ok((ctx, _binding)) = self.active_invocation() else {
             return false;
-        }
-        // SAFETY: `ctx` was returned by `invocation_access.current`.
-        if unsafe { check_invocation_context(ctx) }.is_err() {
-            return false;
-        }
+        };
         // SAFETY: `ctx` and `vtable.is_cancelled` were validated above.
         unsafe {
             let vtable = &*(*ctx).vtable;
@@ -222,7 +219,7 @@ impl Services {
 
     /// [SPEC INTERFACE §2.9.3] Returns the authenticated origin of the active provider entry.
     pub fn caller(&self) -> Result<Caller, Failure> {
-        let ctx = self.active_invocation()?;
+        let (ctx, _binding) = self.active_invocation()?;
         let mut view = LogosCallerView {
             kind: 0,
             runtime_instance_id: LogosUtf8View { data: std::ptr::null(), len: 0 },
@@ -901,9 +898,14 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         // handler [G611].
         let (svc_rep, rel_rep) = (Arc::clone(&service), Arc::clone(&releases));
         let runtime_control = inp.runtime_control as usize;
+        let state = Arc::downgrade(&fail);
         fail.on_first_failure(Box::new(move |reason| {
-            // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns, and so does
-            // all that can fail the instance.
+            let state = state.upgrade();
+            let Some(Ok(_binding)) = state.as_ref().map(|s| s.bindings.begin_use()) else {
+                panic::log_line(&format!("{module_name}: {reason}, after destroy"));
+                return;
+            };
+            // SAFETY: `runtime_control` stays valid while the use lasts.
             unsafe {
                 report::submit_report_failure(
                     &module_name,
@@ -918,8 +920,7 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         let instance = match panic::guard_init(|| R::create(init)) {
             Ok(m) => m,
             Err(f) => {
-                service.shutdown_and_join();
-                releases.sweep();
+                fail.bindings.end(&service, &releases);
                 return diag::failure_result(&f);
             }
         };
@@ -937,14 +938,14 @@ impl<R: SharedRuntime> Hooks for SharedHooks<R> {
         let name = binding.module.to_string_lossy();
         // SAFETY: `module` came from `SharedHooks::init` and is destroyed once.
         let boxed = unsafe { Box::from_raw(module.cast::<SharedInstance<R::Instance>>()) };
-        let SharedInstance { instance, service, releases, .. } = *boxed;
+        let SharedInstance { instance, fail, service, releases } = *boxed;
         // [G609] (Fable S6): the author's destroy, which takes the value and so drops it, while
-        // releases are still handed off and failures reported; then what the SDK still holds.
+        // releases are still handed off and failures reported; then what the SDK still holds, and what a
+        // thread that the author did not join still uses.
         panic::guard_destroy(&name, || {
             R::destroy(instance);
         });
-        service.shutdown_and_join();
-        releases.sweep();
+        fail.bindings.end(&service, &releases);
     }
 
     unsafe fn apply_configuration(

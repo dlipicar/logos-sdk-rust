@@ -8,13 +8,25 @@ use logos_sdk::failure::{ErrorCode, Failure};
 use logos_sdk::module::Binding;
 use logos_sdk::panic::FAILED_MESSAGE;
 use logos_sdk::provider::{ConfigurationRoots, ModuleInit, Services, SharedHooks, SharedRuntime};
-use runtime::{Instance, Runtime};
-use std::sync::Mutex;
+use logos_sdk::service::RcEndCallbackGuard;
+use runtime::{Instance, Runtime, destroy_waits_for_the_gate, within};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
+
+/// What a thread of the module's may hold of its instance.
+type Lent = (Services, Arc<RouteSet>);
 
 struct Probe {
     services: Services,
     calls: Mutex<Vec<(PreparedCall, RouteSet)>>,
+}
+
+fn lend(services: &Services) -> Result<(), Failure> {
+    let lent: Lent = (services.clone(), Arc::new(RouteSet::new(services.clone())?));
+    // SAFETY: the binding is the test's, whose state is its leaked `Runtime`.
+    let runtime = unsafe { &*(*services.runtime_control()).state.cast::<Runtime>() };
+    *runtime.lent.lock().unwrap() = Some(Box::new(lent));
+    Ok(())
 }
 
 impl SharedRuntime for Probe {
@@ -23,6 +35,10 @@ impl SharedRuntime for Probe {
     type Instance = Probe;
 
     fn create(init: ModuleInit) -> Result<Probe, Failure> {
+        if init.state_dir.is_some() {
+            lend(&init.services)?;
+            return Err(Failure::bare(ErrorCode::NotReady));
+        }
         Ok(Probe { services: init.services, calls: Mutex::default() })
     }
 
@@ -38,11 +54,14 @@ impl SharedRuntime for Probe {
             "panic" => panic!("a probe's panic"),
             // A consumer's call, whose completion handler panics.
             "completion_panic" => {
-                let set = RouteSet::new(probe.services)?;
+                let set = RouteSet::new(probe.services.clone())?;
                 let call =
                     set.prepare_rc_raw("probe", &[0xA0], None, |_| panic!("a probe's panic"))?;
                 call.submit();
                 probe.calls.lock().unwrap().push((call, set));
+            }
+            "lend" => {
+                lend(&probe.services)?;
             }
             other => return Err(Failure::module(format!("no probe named {other}"))),
         }
@@ -70,9 +89,85 @@ fn a_callback_panic_fails_the_instance() {
 #[test]
 fn destroy_releases_after_the_author() {
     let inst = ProbeInstance::new(&BINDING);
-    inst.runtime.hold_calls.store(true, Ordering::SeqCst);
-    assert_eq!(inst.dispatch("panic").0, ErrorCode::Module);
     let runtime = inst.runtime;
+    runtime.hold_calls.store(true, Ordering::SeqCst);
+    inst.dispatch("lend");
+    // A clone of the services that outlives the instance.
+    let lent: Lent = runtime.lent();
+    assert_eq!(inst.dispatch("panic").0, ErrorCode::Module);
     drop(inst);
-    assert_eq!(*runtime.log.lock().unwrap(), ["author's destroy", "release"]);
+    let log = runtime.log.lock().unwrap().clone();
+    assert_eq!(log, ["author's destroy", "release"]);
+    drop(lent);
+}
+
+/// (Fable S10) The report of a failure inside a Runtime Control end callback is left for the service thread.
+/// Destroy waits for it.
+#[test]
+fn destroy_waits_for_a_deferred_report() {
+    let inst = ProbeInstance::new(&BINDING);
+    let runtime = inst.runtime;
+    *runtime.holds.lock().unwrap() = Some("prepare");
+    {
+        let _in_callback = RcEndCallbackGuard::enter();
+        assert_eq!(inst.dispatch("panic").0, ErrorCode::Module);
+    }
+    runtime.wait_for_waiting(1);
+    destroy_waits_for_the_gate(inst, || true);
+    assert_eq!(runtime.reports.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0);
+}
+
+type Use = fn(&Lent) -> Result<(), Failure>;
+
+/// [SPEC INTERFACE l.1956-1961] Destroy waits for the use of the Runtime that a thread it does not join is
+/// in, a detached lane's for one, and no other begins.
+#[test]
+fn destroy_waits_for_a_detached_threads_use() {
+    let uses: [(&str, Use); 6] = [
+        ("publish", |(services, _)| services.publish_encoded(c"probe.tick_event", &[0xA0])),
+        ("current", |(services, _)| services.caller().map(drop)),
+        ("context", |(services, _)| services.caller().map(drop)),
+        ("context", |(services, _)| services.publish_scoped_encoded(c"probe.tick_event", &[0xA0])),
+        ("context", |(services, _)| match services.is_cancelled() {
+            true => Ok(()),
+            false => Err(Failure::bare(ErrorCode::NotReady)),
+        }),
+        ("call", |(_, set)| set.call_rc_raw("probe", &[0xA0]).map(drop)),
+    ];
+    for (operation, use_) in uses {
+        let inst = ProbeInstance::new(&BINDING);
+        let runtime = inst.runtime;
+        inst.dispatch("lend");
+        let lent: Lent = runtime.lent();
+        let call = lent.1.prepare_rc_raw("probe", &[0xA0], None, |_| {}).unwrap();
+        *runtime.holds.lock().unwrap() = Some(operation);
+        let (l, (tx, job)) = (lent.clone(), mpsc::channel());
+        std::thread::spawn(move || {
+            drop(use_(&l));
+            drop(l);
+            tx.send(()).unwrap();
+        });
+        runtime.wait_for_waiting(1);
+        destroy_waits_for_the_gate(inst, || lent.0.runtime_control().is_null());
+        within(&job, operation);
+        let log = runtime.log.lock().unwrap().clone();
+        assert_eq!(log, ["author's destroy", "release"], "{operation}");
+        assert_eq!(use_(&lent).unwrap_err().code(), ErrorCode::NotReady, "{operation}");
+        drop((call, lent));
+        assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0, "{operation}");
+    }
+}
+
+/// Nor does a use begin after an `init` that failed.
+#[test]
+fn a_failed_init_ends_the_uses() {
+    let runtime = ProbeInstance::refused(&BINDING);
+    let (services, set): Lent = runtime.lent();
+    let late = [
+        services.publish_encoded(c"probe.tick_event", &[0xA0]),
+        set.call_rc_raw("probe", &[0xA0]).map(drop),
+    ];
+    assert_eq!(late.map(|r| r.unwrap_err().code()), [ErrorCode::NotReady; 2]);
+    assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0);
 }

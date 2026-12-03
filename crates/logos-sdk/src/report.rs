@@ -369,12 +369,12 @@ impl ReleaseSet {
         self.workers.lock().unwrap_or_else(|p| p.into_inner()).push(worker);
     }
 
-    /// Waits for the workers that were kept. Everybody who calls it does.
-    pub(crate) fn join_workers(&self) {
+    /// Waits for the workers that were kept. Everybody who calls it does. False on one of them, which cannot
+    /// wait for itself.
+    pub(crate) fn join_workers(&self) -> bool {
         let workers = self.workers.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        for worker in workers {
-            worker.join();
-        }
+        workers.iter().for_each(|worker| worker.join());
+        !workers.iter().any(|worker| worker.is_current())
     }
 
     /// The sweeps that wait for another thread.

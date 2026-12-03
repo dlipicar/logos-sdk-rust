@@ -1,5 +1,4 @@
-//! The start of the SDK's threads that an author asks for: a lane's workers, a subscription's, and the one
-//! that closes a route set whose last reference was dropped inside a completion handler.
+//! The start of the SDK's threads that an author asks for: a lane's workers and a subscription's.
 
 use crate::failure::Failure;
 use std::sync::{Mutex, OnceLock};

@@ -10,6 +10,7 @@ use crate::abi::{
 };
 use crate::alloc;
 use crate::arena::CallArena;
+use crate::bindings::BindingUse;
 use crate::diag;
 use crate::executor::{ConfinedExecutor, ConfinedPublisher, Poster, PublishFuture, spawn_local};
 use crate::failure::{ErrorCode, Failure, MAX_DETAIL_BYTES};
@@ -108,12 +109,16 @@ struct ContextUses {
     release_owed: bool,
 }
 
-/// One use of the context, ended when dropped.
-struct ContextUse<'a>(&'a Invocation);
+/// One use of the context, ended when dropped, and then the use of the Runtime that it is, which covers the
+/// release that may be due.
+struct ContextUse<'a> {
+    invocation: &'a Invocation,
+    _binding: Option<BindingUse<'a>>,
+}
 
 impl Drop for ContextUse<'_> {
     fn drop(&mut self) {
-        let inner = &self.0.inner;
+        let inner = &self.invocation.inner;
         let release = {
             let mut g = inner.uses.lock().unwrap_or_else(|p| p.into_inner());
             g.active -= 1;
@@ -123,7 +128,7 @@ impl Drop for ContextUse<'_> {
             g.active == 0 && std::mem::take(&mut g.release_owed)
         };
         if release {
-            self.0.release_execution();
+            self.invocation.release_execution();
         }
     }
 }
@@ -239,17 +244,36 @@ impl Invocation {
         }
     }
 
+    /// Begins a use of the Runtime, which destroy waits for; `None` once destroy has ended them.
+    fn use_runtime(&self) -> Option<Option<BindingUse<'_>>> {
+        match &self.inner.fail {
+            Some(fail) => fail.bindings.begin_use().ok().map(Some),
+            None => Some(None),
+        }
+    }
+
+    /// Begins the invocation's one completion; `None` when it has one, which destroy gives to all that have
+    /// none.
+    fn begin_completion(&self) -> Option<Option<BindingUse<'_>>> {
+        let binding = self.use_runtime()?;
+        (!self.inner.completed.swap(true, Ordering::SeqCst)).then_some(binding)
+    }
+
     /// Begins a use of the context; `None` without one, or once its use has ended.
     fn use_context(&self) -> Option<(*const LogosInvocationContext, ContextUse<'_>)> {
         if self.inner.completed.load(Ordering::SeqCst) || self.inner.context == 0 {
             return None;
         }
+        let binding = self.use_runtime()?;
         let mut g = self.inner.uses.lock().unwrap_or_else(|p| p.into_inner());
         if g.ended {
             return None;
         }
         g.active += 1;
-        Some((self.inner.context as *const LogosInvocationContext, ContextUse(self)))
+        Some((
+            self.inner.context as *const LogosInvocationContext,
+            ContextUse { invocation: self, _binding: binding },
+        ))
     }
 
     /// Whether this invocation has been cancelled by the Runtime or by module teardown.
@@ -415,12 +439,12 @@ impl Invocation {
             self.complete_teardown_not_ready();
             return;
         }
-        if self.inner.completed.swap(true, Ordering::SeqCst) {
+        let Some(_binding) = self.begin_completion() else {
             if sensitive {
                 bytes.wipe();
             }
             return;
-        }
+        };
         let mut arena = CallArena::new();
         let (resp_ptr, resp_len) = if bytes.is_empty() {
             (std::ptr::null(), 0usize)
@@ -459,9 +483,9 @@ impl Invocation {
         {
             failure = Failure::new(ErrorCode::NotReady, "module instance is being destroyed");
         }
-        if self.inner.completed.swap(true, Ordering::SeqCst) {
+        let Some(_binding) = self.begin_completion() else {
             return;
-        }
+        };
         self.finish_raw_err(failure);
     }
 
@@ -470,9 +494,9 @@ impl Invocation {
         if self.inner.raw_inv == 0 {
             return;
         }
-        if self.inner.completed.swap(true, Ordering::SeqCst) {
+        let Some(_binding) = self.begin_completion() else {
             return;
-        }
+        };
         self.finish_raw_err(Failure::new(
             ErrorCode::NotReady,
             "module instance is being destroyed",
@@ -796,7 +820,8 @@ unsafe fn read_utf8_view(view: &LogosUtf8View, field: &str) -> Result<String, Fa
 
 // Confined-Mode Services & Runtime -------------------------------------------------------------
 
-/// Confined-mode runtime services handle (`Send + Sync + Clone`), valid until destroy returns.
+/// Confined-mode runtime services handle (`Send + Sync + Clone`). Once the instance is destroyed every
+/// operation is refused with `NOT_READY`.
 #[derive(Clone)]
 pub struct ConfinedServices {
     inner: Arc<ConfinedShared>,
@@ -811,9 +836,6 @@ impl std::fmt::Debug for ConfinedServices {
 struct ConfinedShared {
     module_name: String,
     runtime_control: usize,
-    /// Whether the binding is still the module's. Held while a failure is reported on it, and
-    /// cleared by destroy, which a detached lane's job may outlive.
-    binding_open: Mutex<bool>,
     invocation_access_state: usize,
     invocation_access_current:
         Option<unsafe extern "C" fn(state: *mut c_void) -> *const LogosInvocationContext>,
@@ -828,9 +850,13 @@ struct ConfinedShared {
 }
 
 impl ConfinedServices {
-    /// Raw Runtime Control binding pointer (for R5 consumers).
+    /// Raw Runtime Control binding pointer (for R5 consumers), null once the instance is being destroyed.
+    /// Destroy does not wait for what the module does with it.
     pub fn runtime_control(&self) -> *const LogosRuntimeControlBinding {
-        self.inner.runtime_control as *const LogosRuntimeControlBinding
+        match self.inner.fail_state.bindings.begin_use() {
+            Ok(_) => self.inner.runtime_control as *const LogosRuntimeControlBinding,
+            Err(_) => std::ptr::null(),
+        }
     }
 
     /// Returns a `Send + Clone` [`Poster`] for posting closures onto the module thread (G440).
@@ -913,7 +939,9 @@ impl ConfinedServices {
     }
 
     fn current_sync_invocation(&self) -> *const LogosInvocationContext {
-        let Some(f) = self.inner.invocation_access_current else {
+        let (Some(f), Ok(_binding)) =
+            (self.inner.invocation_access_current, self.inner.fail_state.bindings.begin_use())
+        else {
             return std::ptr::null();
         };
         // SAFETY: `invocation_access` validated at init and alive until destroy returns.
@@ -939,12 +967,9 @@ impl ConfinedShared {
         slot.wait()
     }
 
-    /// The end of the module's use of its Runtime Control binding. A detached lane's job may still
-    /// fail the instance: its report is waited for, and no other begins.
-    fn close_binding(&self) {
-        *self.binding_open.lock().unwrap_or_else(|p| p.into_inner()) = false;
-        self.service.shutdown_and_join();
-        self.releases.sweep();
+    /// The end of the module's uses of its Runtime.
+    fn end_bindings(&self) {
+        self.fail_state.bindings.end(&self.service, &self.releases);
     }
 
     /// The instance's first failure, wherever it was caught [G611, G612]: queued lane jobs and
@@ -953,13 +978,11 @@ impl ConfinedShared {
     fn instance_failed(&self, reason: &str) {
         self.lanes.drain_all_on_failure();
         self.executor.poster().instance_failed();
-        let open = self.binding_open.lock().unwrap_or_else(|p| p.into_inner());
-        if !*open {
+        let Ok(_binding) = self.fail_state.bindings.begin_use() else {
             panic::log_line(&format!("{}: {reason}, after destroy", self.module_name));
             return;
-        }
-        // SAFETY: `runtime_control` stays valid until `_MODULE_destroy` returns, and destroy takes
-        // `binding_open` before it does.
+        };
+        // SAFETY: `runtime_control` stays valid while the use lasts.
         unsafe {
             report::submit_report_failure(
                 &self.module_name,
@@ -1437,7 +1460,6 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
         let shared = Arc::new(ConfinedShared {
             module_name: mod_name,
             runtime_control: inp.runtime_control as usize,
-            binding_open: Mutex::new(true),
             invocation_access_state: inp.invocation_access.state as usize,
             invocation_access_current: inp.invocation_access.current,
             fail_state,
@@ -1475,14 +1497,14 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 shared.lanes.close_and_join_all();
                 shared.publisher.drain_and_join();
                 shared.executor.shutdown_and_join();
-                shared.close_binding();
+                shared.end_bindings();
                 return diag::failure_result(&f);
             }
             None => {
                 shared.lanes.close_and_join_all();
                 shared.publisher.drain_and_join();
                 shared.executor.shutdown_and_join();
-                shared.close_binding();
+                shared.end_bindings();
                 return diag::fail(ErrorCode::Module, "module thread exited during init");
             }
         };
@@ -1534,8 +1556,8 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
 
         // Step 4: Deliver queued published events & join publisher thread, stop module thread
         // (dropping suspended futures first, then Step 5: dropping the `!Send` module on the
-        // module thread as the very last code seeing it!), join service thread, and sweep any
-        // remaining prepared calls in `ReleaseSet`.
+        // module thread as the very last code seeing it!). Then end the uses of the Runtime, which a
+        // detached lane's job may be in, and close what is still open.
         inst.shared.publisher.drain_and_join();
         let drop_addr = inst.module_ptr.swap(0, Ordering::SeqCst);
         let mod_name_drop = mod_name;
@@ -1547,7 +1569,7 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
                 });
             }
         });
-        inst.shared.close_binding();
+        inst.shared.end_bindings();
     }
 
     unsafe fn apply_configuration(

@@ -35,6 +35,7 @@
 //! [`fatal`], one line on standard error and an abort, as the kit's fatal paths (G338).
 
 use crate::abi::LogosResult;
+use crate::bindings::Bindings;
 use crate::diag;
 use crate::failure::{ErrorCode, Failure};
 use std::backtrace::{Backtrace, BacktraceStatus};
@@ -236,12 +237,14 @@ pub const FAILED_MESSAGE: &str = "the module instance has failed";
 pub type FirstFailureHook = Box<dyn Fn(&str) + Send + Sync>;
 
 /// Whether an instance has failed, and why: set once by the first caught panic and never cleared
-/// (the owner's Q4 (a)). Shared by every thread that enters the instance.
+/// (the owner's Q4 (a)). Shared by every thread that enters the instance, and by every part of it, so it
+/// holds the instance's [`Bindings`] too.
 #[derive(Default)]
 pub struct FailState {
     failed: AtomicBool,
     reason: OnceLock<String>,
     on_first: OnceLock<FirstFailureHook>,
+    pub(crate) bindings: Bindings,
 }
 
 impl std::fmt::Debug for FailState {
@@ -257,6 +260,7 @@ impl FailState {
             failed: AtomicBool::new(false),
             reason: OnceLock::new(),
             on_first: OnceLock::new(),
+            bindings: Bindings::new(),
         }
     }
 

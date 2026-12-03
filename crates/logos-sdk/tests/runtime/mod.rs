@@ -6,15 +6,17 @@
 use logos_sdk::abi::{
     LOGOS_ASYNC_CALL_ABI_VERSION, LOGOS_ASYNC_PROVIDER_ABI_VERSION,
     LOGOS_INVOCATION_CONTEXT_ABI_VERSION, LOGOS_MODULE_INIT_ABI_VERSION, LOGOS_OK,
-    LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION, LogosAsyncCall, LogosAsyncCallVtable,
-    LogosAsyncCallbacks, LogosAsyncOptions, LogosCallerView, LogosErrorCode, LogosEventHandler,
-    LogosInvocationAccess, LogosInvocationContext, LogosInvocationContextVtable,
+    LOGOS_ROUTE_VTABLE_ABI_VERSION, LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION, LogosAsyncCall,
+    LogosAsyncCallVtable, LogosAsyncCallbacks, LogosAsyncOptions, LogosCallerView, LogosErrorCode,
+    LogosEventHandler, LogosInvocationAccess, LogosInvocationContext, LogosInvocationContextVtable,
     LogosModuleContext, LogosModuleInitInput, LogosProviderInvocation, LogosResponseOwner,
-    LogosResult, LogosRouteHandle, LogosRuntimeControlBinding, LogosRuntimeControlVtable,
-    LogosSubscriptionEndHandler, LogosSubscriptionId,
+    LogosResult, LogosRouteEndHandler, LogosRouteHandle, LogosRouteVtable,
+    LogosRuntimeControlBinding, LogosRuntimeControlVtable, LogosSubscriptionEndHandler,
+    LogosSubscriptionId,
 };
 use logos_sdk::failure::ErrorCode;
 use logos_sdk::module::{Binding, Hooks};
+use std::any::Any;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
@@ -51,11 +53,17 @@ pub struct Runtime {
     pub completed: AtomicUsize,
     /// What destroy did, in order.
     pub log: Mutex<Vec<&'static str>>,
-    /// Calls prepared on the binding after that.
-    pub late_calls: AtomicUsize,
+    /// The Runtime's operations that began or went on after that.
+    pub late_uses: AtomicUsize,
+    /// The Runtime's operation, by name, that counts as waiting and waits for the gate, once.
+    pub holds: Mutex<Option<&'static str>>,
+    /// The last subscription's handler and its state, until the route's release.
+    pub subscriber: Mutex<Option<(LogosEventHandler, usize)>>,
+    /// What a module gives the test for its threads that outlive it.
+    pub lent: Mutex<Option<Box<dyn Any + Send>>>,
     /// Handlers that reached a wait.
     pub waiting: AtomicUsize,
-    /// What a lane job waits for.
+    /// What a lane job, or the held operation, waits for.
     pub gate: (Mutex<bool>, Condvar),
 }
 
@@ -82,7 +90,10 @@ impl Runtime {
             response: Mutex::new(&[]),
             completed: AtomicUsize::new(0),
             log: Mutex::default(),
-            late_calls: AtomicUsize::new(0),
+            late_uses: AtomicUsize::new(0),
+            holds: Mutex::default(),
+            subscriber: Mutex::default(),
+            lent: Mutex::default(),
             waiting: AtomicUsize::new(0),
             gate: (Mutex::new(false), Condvar::new()),
         }));
@@ -101,6 +112,31 @@ impl Runtime {
 
     pub fn wait_for_report(&self) {
         wait_for(&self.reports, 1, "no failure was reported");
+    }
+
+    /// What each of the Runtime's operations begins with.
+    fn operation(&self, name: &'static str) {
+        if self.holds.lock().unwrap().take_if(|held| *held == name).is_some() {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            self.wait_gate();
+        }
+        if self.destroyed.load(Ordering::SeqCst) {
+            self.late_uses.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Delivers one event to the last subscription.
+    pub fn deliver(&self) {
+        let (handler, user_data) = self.subscriber.lock().unwrap().unwrap();
+        // SAFETY: the route that has the subscription is not released.
+        unsafe {
+            handler(c"probe.tick_event".as_ptr(), [0xA0].as_ptr(), 1, user_data as *mut c_void)
+        };
+    }
+
+    /// What the module lent.
+    pub fn lent<T: 'static>(&self) -> T {
+        *self.lent.lock().unwrap().take().unwrap().downcast().unwrap()
     }
 
     pub fn open_gate(&self) {
@@ -173,6 +209,7 @@ unsafe extern "C" fn call_cancel(_: *mut LogosAsyncCall) {}
 unsafe extern "C" fn call_release(call: *mut LogosAsyncCall) {
     // SAFETY: released once, as `rc_prepare` made it.
     let call = unsafe { Box::from_raw((*call).state.cast::<PreparedCall>()) };
+    call.runtime.operation("release");
     call.runtime.log.lock().unwrap().push("release");
     if call.held.load(Ordering::SeqCst) {
         call.completion()(ErrorCode::Cancelled);
@@ -187,24 +224,19 @@ static CALL_VTABLE: LogosAsyncCallVtable = LogosAsyncCallVtable {
     release: Some(call_release),
 };
 
-unsafe extern "C" fn rc_prepare(
-    rc: *const LogosRuntimeControlBinding,
-    method: *const c_char,
-    _: *const u8,
-    _: usize,
-    _: *const LogosAsyncOptions,
+/// Prepares a call for a binding or a route.
+///
+/// # Safety
+///
+/// The pointers are the SDK's `prepare_call` arguments.
+unsafe fn prepare(
+    rt: &'static Runtime,
     callbacks: *const LogosAsyncCallbacks,
     out_call: *mut LogosAsyncCall,
 ) -> LogosResult {
-    // SAFETY: the binding's state is the test's leaked `Runtime`; the rest is the SDK's call.
+    rt.operation("prepare");
+    // SAFETY: per caller contract.
     unsafe {
-        let rt = &*(*rc).state.cast::<Runtime>();
-        if CStr::from_ptr(method) == c"report_failure" {
-            rt.reports.fetch_add(1, Ordering::SeqCst);
-        }
-        if rt.destroyed.load(Ordering::SeqCst) {
-            rt.late_calls.fetch_add(1, Ordering::SeqCst);
-        }
         let state = Box::into_raw(Box::new(PreparedCall {
             runtime: rt,
             callbacks: callbacks.read(),
@@ -215,21 +247,56 @@ unsafe extern "C" fn rc_prepare(
     LogosResult::OK
 }
 
+unsafe extern "C" fn rc_prepare(
+    rc: *const LogosRuntimeControlBinding,
+    method: *const c_char,
+    _: *const u8,
+    _: usize,
+    _: *const LogosAsyncOptions,
+    callbacks: *const LogosAsyncCallbacks,
+    out_call: *mut LogosAsyncCall,
+) -> LogosResult {
+    // SAFETY: the test's binding; the rest is the SDK's call.
+    unsafe {
+        let rt = runtime_of(rc);
+        if CStr::from_ptr(method) == c"report_failure" {
+            rt.reports.fetch_add(1, Ordering::SeqCst);
+        }
+        prepare(rt, callbacks, out_call)
+    }
+}
+
+unsafe fn runtime_of(rc: *const LogosRuntimeControlBinding) -> &'static Runtime {
+    // SAFETY: the binding's state is the test's leaked `Runtime`.
+    unsafe { &*(*rc).state.cast::<Runtime>() }
+}
+
 unsafe extern "C" fn rc_call(
-    _: *const LogosRuntimeControlBinding,
+    rc: *const LogosRuntimeControlBinding,
     _: *const c_char,
     _: *const u8,
     _: usize,
-    _: *mut *mut u8,
-    _: *mut usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
 ) -> LogosResult {
+    // SAFETY: the test's binding, and the SDK's outputs.
+    unsafe {
+        runtime_of(rc).operation("call");
+        *out = Box::into_raw(Box::new([0xA0u8])).cast();
+        *out_len = 1;
+    }
     LogosResult::OK
 }
 unsafe extern "C" fn rc_release_response(
-    _: *const LogosRuntimeControlBinding,
-    _: *mut u8,
+    rc: *const LogosRuntimeControlBinding,
+    response: *mut u8,
     _: usize,
 ) {
+    // SAFETY: the test's binding, and a response of `rc_call`.
+    unsafe {
+        runtime_of(rc).operation("release_response");
+        drop(Box::from_raw(response.cast::<[u8; 1]>()));
+    }
 }
 unsafe extern "C" fn rc_subscribe(
     _: *const LogosRuntimeControlBinding,
@@ -247,13 +314,18 @@ unsafe extern "C" fn rc_unsubscribe(
     LogosResult::OK
 }
 unsafe extern "C" fn rc_materialize(
-    _: *const LogosRuntimeControlBinding,
+    rc: *const LogosRuntimeControlBinding,
     _: *const c_char,
     _: *const [u8; 32],
     _: *const u8,
     _: usize,
-    _: *mut LogosRouteHandle,
+    out: *mut LogosRouteHandle,
 ) -> LogosResult {
+    // SAFETY: the test's binding, and the SDK's output.
+    unsafe {
+        runtime_of(rc).operation("materialize");
+        out.write(LogosRouteHandle { vtable: &ROUTE_VTABLE, state: (*rc).state });
+    }
     LogosResult::OK
 }
 unsafe extern "C" fn rc_connect(
@@ -274,6 +346,109 @@ unsafe extern "C" fn rc_observe(
     LogosResult::OK
 }
 
+unsafe fn runtime_of_route(route: *mut LogosRouteHandle) -> &'static Runtime {
+    // SAFETY: the handle's state is the test's leaked `Runtime`.
+    unsafe { &*(*route).state.cast::<Runtime>() }
+}
+
+unsafe extern "C" fn route_call(
+    route: *mut LogosRouteHandle,
+    _: *const c_char,
+    _: *const u8,
+    _: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> LogosResult {
+    // SAFETY: a test's handle, and the SDK's outputs.
+    unsafe {
+        runtime_of_route(route).operation("route call");
+        *out = Box::into_raw(Box::new([0xA0u8])).cast();
+        *out_len = 1;
+    }
+    LogosResult::OK
+}
+unsafe extern "C" fn route_release_response(
+    route: *mut LogosRouteHandle,
+    response: *mut u8,
+    _: usize,
+) {
+    // SAFETY: a test's handle, and a response of `route_call`.
+    unsafe {
+        runtime_of_route(route).operation("release_response");
+        drop(Box::from_raw(response.cast::<[u8; 1]>()));
+    }
+}
+unsafe extern "C" fn route_subscribe(
+    route: *mut LogosRouteHandle,
+    _: *const c_char,
+    handler: Option<LogosEventHandler>,
+    user_data: *mut c_void,
+    out: *mut LogosSubscriptionId,
+) -> LogosResult {
+    // SAFETY: a test's handle, and the SDK's output.
+    unsafe {
+        let rt = runtime_of_route(route);
+        rt.operation("subscribe");
+        *rt.subscriber.lock().unwrap() = Some((handler.unwrap(), user_data as usize));
+        *out = 1;
+    }
+    LogosResult::OK
+}
+unsafe extern "C" fn route_unsubscribe(
+    route: *mut LogosRouteHandle,
+    _: LogosSubscriptionId,
+) -> LogosResult {
+    // SAFETY: a test's handle.
+    unsafe { runtime_of_route(route) }.operation("unsubscribe");
+    LogosResult::OK
+}
+unsafe extern "C" fn route_release(route: *mut LogosRouteHandle) {
+    // SAFETY: a test's handle.
+    let rt = unsafe { runtime_of_route(route) };
+    rt.operation("route release");
+    *rt.subscriber.lock().unwrap() = None;
+    rt.log.lock().unwrap().push("route release");
+}
+unsafe extern "C" fn route_prepare(
+    route: *mut LogosRouteHandle,
+    _: *const c_char,
+    _: *const u8,
+    _: usize,
+    _: *const LogosAsyncOptions,
+    callbacks: *const LogosAsyncCallbacks,
+    out_call: *mut LogosAsyncCall,
+) -> LogosResult {
+    // SAFETY: a test's handle; the rest is the SDK's call.
+    unsafe { prepare(runtime_of_route(route), callbacks, out_call) }
+}
+unsafe extern "C" fn route_observe_end(
+    _: *mut LogosRouteHandle,
+    _: Option<LogosRouteEndHandler>,
+    _: *mut c_void,
+) -> LogosResult {
+    LogosResult::OK
+}
+unsafe extern "C" fn route_observe_subscription_end(
+    _: *mut LogosRouteHandle,
+    _: Option<LogosSubscriptionEndHandler>,
+    _: *mut c_void,
+) -> LogosResult {
+    LogosResult::OK
+}
+
+static ROUTE_VTABLE: LogosRouteVtable = LogosRouteVtable {
+    abi_version: LOGOS_ROUTE_VTABLE_ABI_VERSION,
+    struct_size: size_of::<LogosRouteVtable>(),
+    call: Some(route_call),
+    release_response: Some(route_release_response),
+    subscribe: Some(route_subscribe),
+    unsubscribe: Some(route_unsubscribe),
+    release: Some(route_release),
+    prepare_call: Some(route_prepare),
+    observe_end: Some(route_observe_end),
+    observe_subscription_end: Some(route_observe_subscription_end),
+};
+
 static RC_VTABLE: LogosRuntimeControlVtable = LogosRuntimeControlVtable {
     abi_version: LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION,
     struct_size: size_of::<LogosRuntimeControlVtable>(),
@@ -290,15 +465,19 @@ static RC_VTABLE: LogosRuntimeControlVtable = LogosRuntimeControlVtable {
 
 unsafe extern "C" fn current(state: *mut c_void) -> *const LogosInvocationContext {
     // SAFETY: the invocation access's state is the test's leaked `Runtime`.
-    unsafe { &raw const (*state.cast::<Runtime>()).context }
+    let rt = unsafe { &*state.cast::<Runtime>() };
+    rt.operation("current");
+    &rt.context
 }
 
 unsafe extern "C" fn publish(
-    _: *mut c_void,
+    state: *mut c_void,
     _: *const c_char,
     _: *const u8,
     _: usize,
 ) -> LogosErrorCode {
+    // SAFETY: the publish state is the test's leaked `Runtime`.
+    unsafe { &*state.cast::<Runtime>() }.operation("publish");
     LOGOS_OK
 }
 
@@ -310,6 +489,7 @@ unsafe extern "C" fn context_is_cancelled(ctx: *const LogosInvocationContext) ->
         rt.waiting.fetch_add(1, Ordering::SeqCst);
         rt.wait_gate();
     }
+    rt.operation("context");
     if rt.context_ended.load(Ordering::SeqCst) {
         rt.late_context_uses.fetch_add(1, Ordering::SeqCst);
     }
@@ -396,14 +576,32 @@ unsafe impl<H: Hooks> Sync for Instance<H> {}
 
 impl<H: Hooks + 'static> Instance<H> {
     pub fn new(binding: &'static Binding) -> Arc<Self> {
+        let (r, runtime, ctx) = Self::init(binding, std::ptr::null());
+        assert_eq!(r, ErrorCode::Ok);
+        runtime.module.store(ctx, Ordering::SeqCst);
+        Arc::new(Instance { runtime, binding, ctx, _hooks: PhantomData })
+    }
+
+    /// `_MODULE_init` with a state directory, which the probes refuse: the Runtime that the module had.
+    pub fn refused(binding: &'static Binding) -> &'static Runtime {
+        let (r, runtime, ctx) = Self::init(binding, c"/nowhere".as_ptr());
+        assert_eq!((r, ctx), (ErrorCode::NotReady, std::ptr::null_mut()));
+        runtime.destroyed.store(true, Ordering::SeqCst);
+        runtime
+    }
+
+    fn init(
+        binding: &'static Binding,
+        state_dir: *const c_char,
+    ) -> (ErrorCode, &'static Runtime, *mut LogosModuleContext) {
         let runtime = Runtime::new();
         let input = LogosModuleInitInput {
             abi_version: LOGOS_MODULE_INIT_ABI_VERSION,
             struct_size: size_of::<LogosModuleInitInput>(),
             runtime_control: &runtime.binding,
-            publish_user_data: std::ptr::null_mut(),
+            publish_user_data: runtime.binding.state,
             publish: Some(publish),
-            state_dir: std::ptr::null(),
+            state_dir,
             configuration_cbor: std::ptr::null(),
             configuration_cbor_len: 0,
             invocation_access: LogosInvocationAccess {
@@ -414,9 +612,7 @@ impl<H: Hooks + 'static> Instance<H> {
         let mut ctx: *mut LogosModuleContext = std::ptr::null_mut();
         // SAFETY: a valid initialization input.
         let r = unsafe { H::init(binding, &input, &mut ctx) };
-        assert_eq!(r.code, ErrorCode::Ok.raw());
-        runtime.module.store(ctx, Ordering::SeqCst);
-        Arc::new(Instance { runtime, binding, ctx, _hooks: PhantomData })
+        (ErrorCode::from_raw(r.code).unwrap(), runtime, ctx)
     }
 
     /// `_MODULE_dispatch`: the result's code and message.
@@ -469,6 +665,30 @@ impl<H: Hooks + 'static> Instance<H> {
     }
 }
 
+/// Destroys the instance on a thread of its own, while one of the module's waits for the gate. Destroy must
+/// not return before the gate opens. `ended` says that the module's uses have ended, which is when it waits;
+/// the time after that is for a destroy that would not.
+pub fn destroy_waits_for_the_gate<H: Hooks + 'static>(
+    inst: Arc<Instance<H>>,
+    ended: impl Fn() -> bool,
+) {
+    let rt = inst.runtime;
+    let (tx, destroyed) = mpsc::channel();
+    std::thread::spawn(move || {
+        drop(inst);
+        tx.send(()).unwrap();
+    });
+    let until = Instant::now() + HUNG;
+    while !ended() && !rt.destroyed.load(Ordering::SeqCst) {
+        assert!(Instant::now() < until, "destroy does not end the uses");
+        std::thread::yield_now();
+    }
+    let waits = destroyed.recv_timeout(Duration::from_millis(100)).is_err();
+    rt.open_gate();
+    assert!(waits, "destroy did not wait");
+    within(&destroyed, "destroy");
+}
+
 impl<H: Hooks> Drop for Instance<H> {
     fn drop(&mut self) {
         if std::thread::panicking() {
@@ -500,6 +720,7 @@ pub fn within<T>(rx: &mpsc::Receiver<T>, what: &str) -> T {
 #[allow(dead_code, reason = "the module reads `raw` through its address")]
 pub struct Deferred {
     raw: LogosProviderInvocation,
+    runtime: &'static Runtime,
     tx: mpsc::Sender<(ErrorCode, String)>,
     pub released: AtomicBool,
 }
@@ -514,6 +735,7 @@ unsafe extern "C" fn deferred_complete(
     // SAFETY: `inv` is the first field of its leaked `Deferred`; the owner is cleared once.
     unsafe {
         let d = &*inv.cast::<Deferred>();
+        d.runtime.operation("complete");
         d.tx.send(answer(&result)).unwrap();
         owner.clear();
     }
@@ -522,6 +744,7 @@ unsafe extern "C" fn deferred_complete(
 unsafe extern "C" fn deferred_release(inv: *mut LogosProviderInvocation) {
     // SAFETY: as in `deferred_complete`.
     let d = unsafe { &*inv.cast::<Deferred>() };
+    d.runtime.operation("execution_release");
     assert!(!d.released.swap(true, Ordering::SeqCst), "released twice");
 }
 
@@ -560,6 +783,7 @@ impl<H: Hooks + 'static> Instance<H> {
                 complete: Some(deferred_complete),
                 execution_release: Some(deferred_release),
             },
+            runtime: self.runtime,
             tx,
             released: AtomicBool::new(false),
         }));

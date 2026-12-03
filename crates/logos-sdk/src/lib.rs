@@ -32,6 +32,7 @@ pub mod abi;
 pub mod alloc;
 pub mod arena;
 pub mod async_provider;
+mod bindings;
 pub mod cbor;
 pub mod consumer;
 pub mod convert;
