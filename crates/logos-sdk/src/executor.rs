@@ -533,7 +533,7 @@ impl PublishWaiter {
         })
     }
 
-    fn complete(&self, res: Result<(), Failure>) {
+    fn complete(&self, res: Result<(), Failure>, fail: &FailState) {
         let waker = {
             let mut g = match self.state.lock() {
                 Ok(g) => g,
@@ -543,7 +543,7 @@ impl PublishWaiter {
             g.waker.take()
         };
         if let Some(w) = waker {
-            w.wake();
+            fail.wake(w);
         }
     }
 }
@@ -602,6 +602,8 @@ struct PubQueue {
 }
 
 struct PubShared {
+    /// The instance's: a panic in the waker of a publication's future fails it.
+    fail: Arc<FailState>,
     publish_fn: Option<LogosPublishFn>,
     publish_user_data: usize,
     refusals: AtomicU64,
@@ -627,10 +629,12 @@ impl ConfinedPublisher {
     /// Starts the confined publisher thread for an instance.
     pub fn start(
         module_name: &str,
+        fail: Arc<FailState>,
         publish_fn: Option<LogosPublishFn>,
         publish_user_data: *mut c_void,
     ) -> Result<Self, Failure> {
         let shared = Arc::new(PubShared {
+            fail,
             publish_fn,
             publish_user_data: publish_user_data as usize,
             refusals: AtomicU64::new(0),
@@ -796,7 +800,7 @@ fn publisher_loop(shared: Arc<PubShared>) {
             }
         };
         if let Some(waiter) = ev.waiter {
-            waiter.complete(res);
+            waiter.complete(res, &shared.fail);
         }
     }
 }
@@ -850,6 +854,53 @@ mod tests {
         exec.shutdown_and_join();
     }
 
+    /// [G437, G438, G611] The waker of a publication's future is the author's. A panic in it fails the
+    /// instance, and the publisher goes on with the events behind.
+    #[test]
+    fn a_waker_panic_does_not_end_the_publisher() {
+        use crate::abi::{LOGOS_OK, LogosErrorCode};
+        use std::ffi::c_char;
+
+        struct Panics;
+        impl std::task::Wake for Panics {
+            fn wake(self: Arc<Self>) {
+                panic!("a probe's panic");
+            }
+        }
+        /// The publish callback waits while the future has no waker.
+        static GATE: Mutex<()> = Mutex::new(());
+        static PUBLISHED: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "C" fn publish(
+            _: *mut c_void,
+            _: *const c_char,
+            _: *const u8,
+            _: usize,
+        ) -> LogosErrorCode {
+            let _open = GATE.lock().unwrap();
+            PUBLISHED.fetch_add(1, Ordering::SeqCst);
+            LOGOS_OK
+        }
+
+        let fail = Arc::new(FailState::new());
+        let publisher = ConfinedPublisher::start(
+            "wake",
+            Arc::clone(&fail),
+            Some(publish),
+            std::ptr::null_mut(),
+        );
+        let publisher = publisher.unwrap();
+        let closed = GATE.lock().unwrap();
+        let mut published = publisher.publish_async(c"a.b_event".into(), vec![0xA0]);
+        let waker = Waker::from(Arc::new(Panics));
+        let polled = Pin::new(&mut published).poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+        publisher.enqueue(c"a.b_event".into(), vec![0xA0]).unwrap();
+        drop(closed);
+        publisher.drain_and_join();
+        assert_eq!(PUBLISHED.load(Ordering::SeqCst), 2, "the event behind was lost");
+        assert_eq!(fail.reason(), Some("panic in `waker`"));
+    }
+
     #[test]
     fn failed_instance_skips_author_posts_and_publish_async_reports_callback_code() {
         use crate::abi::{LOGOS_OK, LogosErrorCode};
@@ -879,8 +930,13 @@ mod tests {
         exec.shutdown_and_join();
 
         PUB_CODE.store(LOGOS_OK.0 as u32, Ordering::SeqCst);
-        let publisher =
-            ConfinedPublisher::start("pubtest", Some(test_pub), std::ptr::null_mut()).unwrap();
+        let publisher = ConfinedPublisher::start(
+            "pubtest",
+            Arc::default(),
+            Some(test_pub),
+            std::ptr::null_mut(),
+        )
+        .unwrap();
         let f_ok = publisher.publish_async(CString::new("ev.ok").unwrap(), vec![0xA0]);
         let w = Waker::noop();
         let mut cx = Context::from_waker(w);

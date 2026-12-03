@@ -307,6 +307,15 @@ impl Invocation {
         g.cancel_hook = None;
     }
 
+    fn wake_all(&self, wakers: Vec<Waker>) {
+        for w in wakers {
+            match &self.inner.fail {
+                Some(fail) => fail.wake(w),
+                None => drop(panic::catch(|| w.wake())),
+            }
+        }
+    }
+
     /// Triggers Runtime cancellation on this invocation (`request_cancel`).
     pub(crate) fn trigger_cancel(&self) {
         self.inner.cancelled.store(true, Ordering::SeqCst);
@@ -317,9 +326,7 @@ impl Invocation {
             };
             (std::mem::take(&mut g.wakers), g.cancel_hook.take())
         };
-        for w in wakers {
-            w.wake();
-        }
+        self.wake_all(wakers);
         // A callback that answers no call, like the others [G611, G612]. A failed instance has drained
         // the job that a lane's hook is there to remove.
         match (hook, &self.inner.fail) {
@@ -340,9 +347,7 @@ impl Invocation {
             };
             std::mem::take(&mut g.wakers)
         };
-        for w in wakers {
-            w.wake();
-        }
+        self.wake_all(wakers);
     }
 
     /// [SPEC INTERFACE §2.9.3] Returns the authenticated caller of this invocation.
@@ -1399,14 +1404,18 @@ impl<R: ConfinedRuntime> Hooks for ConfinedHooks<R> {
             Ok(e) => e,
             Err(f) => return diag::failure_result(&f),
         };
-        let publisher =
-            match ConfinedPublisher::start(&mod_name, inp.publish, inp.publish_user_data) {
-                Ok(p) => p,
-                Err(f) => {
-                    executor.shutdown_and_join();
-                    return diag::failure_result(&f);
-                }
-            };
+        let publisher = match ConfinedPublisher::start(
+            &mod_name,
+            Arc::clone(&fail_state),
+            inp.publish,
+            inp.publish_user_data,
+        ) {
+            Ok(p) => p,
+            Err(f) => {
+                executor.shutdown_and_join();
+                return diag::failure_result(&f);
+            }
+        };
         let releases = Arc::new(ReleaseSet::new());
         let service = Arc::new(ServiceThread::new(mod_name.clone()));
         let poster_for_handoff = executor.poster();

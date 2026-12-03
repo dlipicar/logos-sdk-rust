@@ -43,6 +43,7 @@ use std::io::Write;
 use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind, set_hook, take_hook};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::task::Waker;
 
 // The hook --------------------------------------------------------------------------------------
 
@@ -291,6 +292,14 @@ impl FailState {
             drop_quietly(f);
         } else if catch(f).is_err() {
             let _ = self.fail(panic_message(what));
+        }
+    }
+
+    /// Wakes a task of the author's, whose executor the waker belongs to. It is woken on a failed
+    /// instance too, and a panic in the waker fails the instance as one in a callback does.
+    pub(crate) fn wake(&self, waker: Waker) {
+        if catch(|| waker.wake()).is_err() {
+            let _ = self.fail(panic_message("waker"));
         }
     }
 

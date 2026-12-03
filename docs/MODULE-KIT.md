@@ -113,8 +113,8 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   call wakes with `MODULE_ERROR`), and the SDK submits one prepared `report_failure` call to Runtime
   Control carrying fixed text `"panic in \`<method>\`"` — never the panic payload.
 - A panic in a callback that answers no call (a posted closure, an event, end or completion
-  handler, an invocation's cancel hook) fails the instance the same way. The report names the kind of
-  callback.
+  handler, an invocation's cancel hook, the waker of an executor of yours that the SDK wakes) fails the
+  instance the same way. The report names the kind of callback.
 - **Panic messages are not printed.** A panic's message can hold anything the code formatted into
   it, a marked payload included, so for a panic in guarded code (everything the SDK calls, and its own
   threads) the SDK's panic hook writes the location and a fixed text to standard error, with a

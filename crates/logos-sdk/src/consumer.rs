@@ -364,9 +364,8 @@ impl AsyncWaiter {
             g.result = Some(outcome);
             g.waker.take()
         };
-        // The waker is the author's executor's.
-        if panic::catch(|| waker.map(Waker::wake)).is_err() {
-            let _ = fail.fail(panic::panic_message("waker"));
+        if let Some(w) = waker {
+            fail.wake(w);
         }
     }
 }

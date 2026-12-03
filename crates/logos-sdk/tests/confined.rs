@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 // The module ------------------------------------------------------------------------------------
@@ -77,6 +77,21 @@ impl Future for Forever<'_> {
     }
 }
 
+/// An author's executor's waker.
+enum ProbeWaker {
+    Panics,
+    Counts(&'static Runtime),
+}
+
+impl Wake for ProbeWaker {
+    fn wake(self: Arc<Self>) {
+        match &*self {
+            ProbeWaker::Panics => panic!("a probe's panic"),
+            ProbeWaker::Counts(rt) => rt.waiting.fetch_add(1, Ordering::SeqCst),
+        };
+    }
+}
+
 struct Probe {
     runtime: &'static Runtime,
     services: ConfinedServices,
@@ -125,6 +140,16 @@ impl Probe {
             }
             "cancel_panic" => {
                 inv.set_cancel_hook(Box::new(|| panic!("a probe's panic")));
+                Forever(rt).await;
+                unreachable!()
+            }
+            "waker_panic" => {
+                for waker in [ProbeWaker::Panics, ProbeWaker::Counts(rt)] {
+                    let waker = Waker::from(Arc::new(waker));
+                    let mut cancelled = inv.cancelled();
+                    let polled = Pin::new(&mut cancelled).poll(&mut Context::from_waker(&waker));
+                    assert!(polled.is_pending());
+                }
                 Forever(rt).await;
                 unreachable!()
             }
@@ -439,6 +464,28 @@ fn a_callback_panic_fails_the_instance() {
     let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
     assert_eq!(within(&cancelled, "the cancelled call"), failed);
     inst.runtime.wait_for_report();
+}
+
+/// [G611, G612] So does one in a waker that the Runtime's cancellation, or a teardown's, wakes. The
+/// invocation's other waiters are woken all the same.
+#[test]
+fn a_waker_panic_fails_the_instance() {
+    let failed = (ErrorCode::Module, FAILED_MESSAGE.to_owned());
+    let inst = ProbeInstance::new(&BINDING);
+    let (cancelled, d) = inst.submit(c"waker_panic");
+    inst.runtime.wait_for_waiting(1);
+    inst.request_cancel(d);
+    inst.runtime.wait_for_waiting(2);
+    assert_eq!(within(&cancelled, "the cancelled call"), failed);
+    inst.runtime.wait_for_report();
+
+    let inst = ProbeInstance::new(&BINDING);
+    let runtime = inst.runtime;
+    let (cancelled, _) = inst.submit(c"waker_panic");
+    runtime.wait_for_waiting(1);
+    drop(inst);
+    runtime.wait_for_waiting(2);
+    assert_eq!(within(&cancelled, "the call of a destroyed instance"), failed);
 }
 
 /// [SPEC INTERFACE §2.8] "Direct publication is a re-entrancy boundary": an entry that comes on the
