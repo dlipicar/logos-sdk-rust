@@ -9,7 +9,9 @@ use logos_sdk::module::Binding;
 use logos_sdk::panic::FAILED_MESSAGE;
 use logos_sdk::provider::{ConfigurationRoots, ModuleInit, Services, SharedHooks, SharedRuntime};
 use logos_sdk::service::RcEndCallbackGuard;
-use runtime::{Instance, Runtime, destroy_waits_for_the_gate, within};
+use runtime::{
+    Instance, Runtime, destroy_ends_a_wait_for_an_outcome, destroy_waits_for_the_gate, within,
+};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -159,6 +161,19 @@ fn destroy_waits_for_a_detached_threads_use() {
         assert_eq!(use_(&lent).unwrap_err().code(), ErrorCode::NotReady, "{operation}");
         drop((call, lent));
         assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0, "{operation}");
+    }
+}
+
+/// A thread that outlives the instance may wait for a call's outcome. Destroy ends that wait.
+#[test]
+fn destroy_ends_a_detached_threads_wait_for_an_outcome() {
+    for _ in 0..4 {
+        let inst = ProbeInstance::new(&BINDING);
+        inst.dispatch("lend");
+        let (services, set): Lent = inst.runtime.lent();
+        let route = set.materialize("r", [0; 32], &[0xA0], None).unwrap();
+        let ended = || services.runtime_control().is_null();
+        destroy_ends_a_wait_for_an_outcome(inst, &route, ended);
     }
 }
 

@@ -14,13 +14,20 @@ use logos_sdk::abi::{
     LogosRuntimeControlBinding, LogosRuntimeControlVtable, LogosSubscriptionEndHandler,
     LogosSubscriptionId,
 };
+use logos_sdk::cbor::{Sink, Value, write_bytes};
+use logos_sdk::consumer::Route;
 use logos_sdk::failure::ErrorCode;
 use logos_sdk::module::{Binding, Hooks};
+use logos_sdk::schema::{Node, Size};
+use logos_sdk::typed::{Encode, FromValid, Typed};
 use std::any::Any;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 /// How long a call may take before a test calls it hung.
@@ -49,6 +56,8 @@ pub struct Runtime {
     pub gate_calls: AtomicBool,
     /// What they complete with.
     pub response: Mutex<&'static [u8]>,
+    /// Submitted calls.
+    pub submissions: AtomicUsize,
     /// Completions that returned.
     pub completed: AtomicUsize,
     /// What destroy did, in order.
@@ -88,6 +97,7 @@ impl Runtime {
             hold_calls: AtomicBool::new(false),
             gate_calls: AtomicBool::new(false),
             response: Mutex::new(&[]),
+            submissions: AtomicUsize::new(0),
             completed: AtomicUsize::new(0),
             log: Mutex::default(),
             late_uses: AtomicUsize::new(0),
@@ -196,6 +206,7 @@ impl PreparedCall {
 unsafe extern "C" fn call_submit(call: *mut LogosAsyncCall) {
     // SAFETY: `state` is the `PreparedCall` that `rc_prepare` made, not yet released.
     let call = unsafe { &*(*call).state.cast::<PreparedCall>() };
+    call.runtime.submissions.fetch_add(1, Ordering::SeqCst);
     if call.runtime.hold_calls.load(Ordering::SeqCst) {
         call.held.store(true, Ordering::SeqCst);
         return;
@@ -687,6 +698,71 @@ pub fn destroy_waits_for_the_gate<H: Hooks + 'static>(
     rt.open_gate();
     assert!(waits, "destroy did not wait");
     within(&destroyed, "destroy");
+}
+
+/// Bytes of any length, a request and a response.
+struct Bytes(Vec<u8>);
+
+impl Encode for Bytes {
+    fn encode(&self, s: &mut dyn Sink) {
+        write_bytes(s, &self.0);
+    }
+}
+
+impl FromValid for Bytes {
+    fn from_valid(_: &Value) -> Option<Self> {
+        None
+    }
+}
+
+impl Typed for Bytes {
+    fn schema() -> &'static Node {
+        &Node::Bytes(Size::ANY)
+    }
+}
+
+/// Waits for `f` on this thread, as a lane's job may.
+fn block_on<T>(f: impl Future<Output = T>) -> T {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut f = std::pin::pin!(f);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+/// [SPEC INTERFACE l.2005, l.2040] Destroys the instance while a thread that it does not join prepares a call
+/// on `route`, whose outcome the thread waits for. The marked request is erased between the preparation and the
+/// submission, which takes longer than destroy needs to its sweep. The wait ends whichever comes first.
+pub fn destroy_ends_a_wait_for_an_outcome<H: Hooks + 'static>(
+    inst: Arc<Instance<H>>,
+    route: &Route,
+    ended: impl Fn() -> bool,
+) {
+    let runtime = inst.runtime;
+    runtime.hold_calls.store(true, Ordering::SeqCst);
+    *runtime.holds.lock().unwrap() = Some("prepare");
+    let (route, (tx, outcome)) = (route.clone(), mpsc::channel());
+    std::thread::spawn(move || {
+        let request = Bytes(vec![0; 4 << 20]);
+        let call = route.call_async_typed::<Bytes, Bytes>("probe", &request, None, true, false);
+        tx.send(block_on(call).map(drop).map_err(|f| f.code())).unwrap();
+    });
+    runtime.wait_for_waiting(1);
+    destroy_waits_for_the_gate(inst, ended);
+    let code = match runtime.submissions.load(Ordering::SeqCst) {
+        0 => ErrorCode::NotReady,
+        _ => ErrorCode::Cancelled,
+    };
+    assert_eq!(within(&outcome, "the wait for an outcome"), Err(code));
 }
 
 impl<H: Hooks> Drop for Instance<H> {

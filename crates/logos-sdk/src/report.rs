@@ -271,7 +271,7 @@ impl Drop for Preparing<'_> {
     }
 }
 
-fn swept() -> Failure {
+pub(crate) fn swept() -> Failure {
     Failure::new(ErrorCode::NotReady, "the route set is being closed")
 }
 

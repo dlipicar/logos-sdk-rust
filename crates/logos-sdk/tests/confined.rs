@@ -14,7 +14,10 @@ use logos_sdk::lanes::{DestroyPolicy, FullQueuePolicy, LaneConfig, LanePool};
 use logos_sdk::module::Binding;
 use logos_sdk::panic::FAILED_MESSAGE;
 use logos_sdk::provider::ConfigurationRoots;
-use runtime::{Instance, Runtime, call_on, destroy_waits_for_the_gate, dispatch_on, within};
+use runtime::{
+    Instance, Runtime, call_on, destroy_ends_a_wait_for_an_outcome, destroy_waits_for_the_gate,
+    dispatch_on, within,
+};
 use std::ffi::c_void;
 use std::future::Future;
 use std::pin::Pin;
@@ -768,6 +771,33 @@ fn destroy_ends_a_detached_jobs_wait_for_an_outcome() {
     });
     runtime.wait_for_waiting(1);
     drop(inst);
+    within(&job, "the wait for an outcome");
+}
+
+/// The same before the submission. An [`AsyncCall`](logos_sdk::consumer::AsyncCall) ends, and a handler is
+/// dropped with the channel that the job waits on.
+#[test]
+fn destroy_ends_a_detached_jobs_wait_before_the_submission() {
+    for _ in 0..4 {
+        let (inst, _, lent) = lending();
+        let ended = || lent.services.runtime_control().is_null();
+        destroy_ends_a_wait_for_an_outcome(inst, &lent.route, ended);
+    }
+
+    let (inst, runtime, lent) = lending();
+    let (l, (tx, outcome)) = (lent.clone(), mpsc::channel());
+    let job = detach(&lent.lane, move || {
+        let done = move |r: Result<Vec<u8>, Failure>| tx.send(r).unwrap();
+        let call = l.route.prepare_raw("probe", &[0xA0], None, false, done).unwrap();
+        runtime.waiting.fetch_add(1, Ordering::SeqCst);
+        runtime.wait_gate();
+        call.submit();
+        assert_eq!(outcome.recv(), Err(mpsc::RecvError));
+        assert_eq!(runtime.submissions.load(Ordering::SeqCst), 0);
+    });
+    runtime.wait_for_waiting(1);
+    drop(inst);
+    runtime.open_gate();
     within(&job, "the wait for an outcome");
 }
 

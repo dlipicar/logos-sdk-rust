@@ -17,7 +17,7 @@ use crate::executor::{Poster, is_on_any_module_thread};
 use crate::failure::{ErrorCode, Failure};
 use crate::panic::{self, FAILED_MESSAGE, FailState};
 use crate::provider::{Event, Services, check_runtime_control, read_status};
-use crate::report::{CallbackState, HandoffFn, ReleaseSet};
+use crate::report::{CallbackState, HandoffFn, ReleaseSet, swept};
 use crate::runtime_control::logos::runtime::RouteId;
 use crate::runtime_control::logos::runtime_control::{
     CloseRouteRequest, CloseRouteResponse, EstablishRouteRequest, EstablishRouteResponse,
@@ -236,6 +236,8 @@ impl PreparedCall {
     /// Returning says nothing about the outcome, and dropping the call before its completion ran cancels
     /// it (IF l.2041).
     pub fn submit(&self) {
+        #[cfg(test)]
+        tests::before_submit();
         self.inner.releases.submit_id(self.inner.call_id);
     }
 
@@ -282,7 +284,20 @@ enum OnDone {
 struct CompletionBox {
     call_id: u64,
     fail: Arc<FailState>,
-    on_done: OnDone,
+    /// The completion takes it.
+    on_done: Option<OnDone>,
+}
+
+/// No completion ran, for the call was released unsubmitted [SPEC INTERFACE l.2040]. A handler is dropped with
+/// this. A task would wait for ever, so it ends as one whose preparation came after the sweep: NOT_READY [IMPL].
+/// CANCELLED is the outcome of a submitted call [SPEC INTERFACE l.2024, l.2041], which a provider may have seen.
+impl Drop for CompletionBox {
+    fn drop(&mut self) {
+        if let Some(OnDone::Task(waiter)) = self.on_done.take() {
+            let f = if self.fail.is_failed() { Failure::module(FAILED_MESSAGE) } else { swept() };
+            waiter.complete(Err(f), &self.fail);
+        }
+    }
 }
 
 unsafe extern "C" fn consumer_complete_trampoline(
@@ -300,7 +315,7 @@ unsafe extern "C" fn consumer_complete_trampoline(
         }
         // SAFETY: `user_data` came from `Box::into_raw(Box::new(CompletionBox))`; `complete` runs
         // at most once per prepared call.
-        let cb = unsafe { Box::from_raw(user_data.cast::<CompletionBox>()) };
+        let mut cb = unsafe { Box::from_raw(user_data.cast::<CompletionBox>()) };
         let outcome = if result.code == ErrorCode::Ok.raw() {
             if response_cbor_len == 0 {
                 Ok(Vec::new())
@@ -325,16 +340,17 @@ unsafe extern "C" fn consumer_complete_trampoline(
         let _guard = CompletionGuard::enter(cb.call_id);
         // Wiped if nobody takes it, marked or not.
         let outcome = outcome.map(Sensitive::new);
-        match cb.on_done {
-            OnDone::Handler(f) => cb
+        match cb.on_done.take() {
+            Some(OnDone::Handler(f)) => cb
                 .fail
                 .guard_callback("completion handler", || f(outcome.map(Sensitive::into_inner))),
-            OnDone::Task(waiter) if cb.fail.is_failed() => {
+            Some(OnDone::Task(waiter)) if cb.fail.is_failed() => {
                 waiter.complete(Err(Failure::module(FAILED_MESSAGE)), &cb.fail);
             }
-            OnDone::Task(waiter) => {
+            Some(OnDone::Task(waiter)) => {
                 waiter.complete(outcome.map(Sensitive::into_inner), &cb.fail);
             }
+            None => {}
         }
     });
 }
@@ -1167,7 +1183,7 @@ impl Route {
         let callback = CallbackState::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.inner.fail),
-            on_done,
+            on_done: Some(on_done),
         });
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
@@ -1684,7 +1700,7 @@ impl RouteSet {
         let callback = CallbackState::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.core.fail),
-            on_done: OnDone::Handler(Box::new(on_done)),
+            on_done: Some(OnDone::Handler(Box::new(on_done))),
         });
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
@@ -2061,6 +2077,7 @@ mod tests {
     use crate::runtime_control::logos::runtime_control::{
         InventoryChangedEvent, InventoryCollection,
     };
+    use std::cell::RefCell;
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -2138,10 +2155,10 @@ mod tests {
         let callback = CallbackState::new(CompletionBox {
             fail: Arc::new(FailState::new()),
             call_id: id1,
-            on_done: OnDone::Handler(Box::new(move |_res| {
+            on_done: Some(OnDone::Handler(Box::new(move |_res| {
                 // Dropping the PreparedCall INSIDE its own completion must hand off release!
                 let _ = holder_cb.lock().unwrap().take();
-            })),
+            }))),
         });
         let raw1 = LogosAsyncCall {
             vtable: &M_VT,
@@ -3381,7 +3398,7 @@ mod tests {
         let callback = CallbackState::new(CompletionBox {
             call_id,
             fail: Arc::clone(&set.core.fail),
-            on_done: OnDone::Handler(Box::new(on_done)),
+            on_done: Some(OnDone::Handler(Box::new(on_done))),
         });
         *c.callbacks.lock().unwrap() = Some(LogosAsyncCallbacks {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
@@ -3782,6 +3799,191 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// What this thread's next [`PreparedCall::submit`] does first.
+        static BEFORE_SUBMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn before_submit() {
+        if let Some(f) = BEFORE_SUBMIT.take() {
+            f();
+        }
+    }
+
+    /// `{}`, a request and a response.
+    struct Empty;
+
+    impl typed::Encode for Empty {
+        fn encode(&self, s: &mut dyn cbor::Sink) {
+            cbor::write_map_head(s, 0);
+        }
+    }
+
+    impl typed::FromValid for Empty {
+        fn from_valid(_: &cbor::Value) -> Option<Self> {
+            Some(Empty)
+        }
+    }
+
+    impl Typed for Empty {
+        fn schema() -> &'static schema::Node {
+            &schema::Node::Map(&[])
+        }
+    }
+
+    impl Wipe for Empty {
+        fn wipe(&mut self) {}
+    }
+
+    type Task = Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send>>;
+
+    /// A task that awaits one call on a route, which it starts at its first poll.
+    fn task(route: Route, sensitive: bool) -> Task {
+        Box::pin(async move {
+            if sensitive {
+                let call = route.call_async_sensitive::<Empty, Empty>("ping", &Empty, None, true);
+                call.await.map(drop).map_err(|f| f.code())
+            } else {
+                let call =
+                    route.call_async_typed::<Empty, Empty>("ping", &Empty, None, false, false);
+                call.await.map(drop).map_err(|f| f.code())
+            }
+        })
+    }
+
+    /// An executor that polls its task inside the wake, as one may, and closes the set there.
+    struct Inline {
+        set: &'static RouteSet,
+        task: Mutex<Option<Task>>,
+        wakes: AtomicUsize,
+        outcome: Mutex<Option<Result<(), ErrorCode>>>,
+    }
+
+    impl std::task::Wake for Inline {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            let mut task = self.task.lock().unwrap().take().expect("woken before it was pending");
+            if let Poll::Ready(r) = task.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                *self.outcome.lock().unwrap() = Some(r);
+            }
+            drop(task);
+            self.set.close();
+        }
+    }
+
+    /// [SPEC INTERFACE l.2040] A close or destroy may come between a call's preparation and its submission. The
+    /// call gets no completion then, and the task that awaits it still ends: at its next poll, or by one wake
+    /// outside every lock when the release outlasts the submission.
+    #[test]
+    fn a_task_ends_whose_call_is_swept_before_its_submission() {
+        let mut hung = Vec::new();
+        for case in 0..16 {
+            let [sensitive, destroys, outlasts, fails] = [1, 2, 4, 8].map(|bit| case & bit != 0);
+            let (set, route, m) = leaked_set();
+            *m.prepares.during.lock().unwrap() = Some(Box::new(|| {}));
+            let (polled_tx, polled) = std::sync::mpsc::channel::<()>();
+            let (ended_tx, ended) = std::sync::mpsc::channel();
+            BEFORE_SUBMIT.set(Some(Box::new(move || {
+                let c = m.prepares.made.lock().unwrap()[0];
+                let (begun_tx, begun) = std::sync::mpsc::channel();
+                *c.in_release.lock().unwrap() = Some(Box::new(move || {
+                    begun_tx.send(()).unwrap();
+                    if outlasts {
+                        let _ = polled.recv_timeout(HUNG);
+                    }
+                }));
+                if fails {
+                    set.core.fail.fail("a probe's failure".to_owned());
+                }
+                std::thread::spawn(move || {
+                    if destroys {
+                        set.core.fail.bindings.end(&ServiceThread::new("mock"), &ReleaseSet::new());
+                    } else {
+                        set.close();
+                    }
+                    let _ = ended_tx.send(());
+                });
+                begun.recv_timeout(HUNG).expect("the sweep did not release the call");
+                if !outlasts {
+                    until("the sweep did not end", || m.released.load(Ordering::SeqCst) == 1);
+                }
+            })));
+            let mut task = task(route, sensitive);
+            let inline = Arc::new(Inline {
+                set,
+                task: Mutex::default(),
+                wakes: AtomicUsize::new(0),
+                outcome: Mutex::default(),
+            });
+            match task.as_mut().poll(&mut Context::from_waker(&Waker::from(Arc::clone(&inline)))) {
+                Poll::Ready(r) => *inline.outcome.lock().unwrap() = Some(r),
+                Poll::Pending => *inline.task.lock().unwrap() = Some(task),
+            }
+            drop(polled_tx);
+            let ended = ended.recv_timeout(HUNG);
+            let c = m.prepares.made.lock().unwrap()[0];
+            assert_eq!(c.submissions.load(Ordering::SeqCst), 0);
+            assert_eq!(c.released.load(Ordering::SeqCst), 1);
+            let code = if fails { ErrorCode::Module } else { ErrorCode::NotReady };
+            let expected = (Ok(()), usize::from(outlasts), Some(Err(code)));
+            // Not waited for: a wake under a lock leaves it locked.
+            let outcome = inline.outcome.try_lock().map_or(None, |r| *r);
+            let seen = (ended, inline.wakes.load(Ordering::SeqCst), outcome);
+            if seen != expected {
+                let case = [("sensitive", sensitive), ("destroy", destroys), ("failed", fails)];
+                let case: Vec<_> = case.iter().filter(|c| c.1).map(|c| c.0).collect();
+                hung.push(format!("{case:?}, wake {outlasts}: {seen:?}"));
+            }
+        }
+        assert!(hung.is_empty(), "{hung:#?}");
+    }
+
+    /// Whichever of a task's submission and the sweep comes first, the task ends: with the call's completion
+    /// when the Runtime got the call, else with NOT_READY.
+    #[test]
+    fn a_task_that_submits_at_a_close_ends() {
+        for round in 0..400 {
+            let (set, route, m) = leaked_set();
+            *m.prepares.during.lock().unwrap() = Some(Box::new(|| {}));
+            let ready = Arc::new(AtomicUsize::new(0));
+            let start = |ready: &AtomicUsize| {
+                ready.fetch_add(1, Ordering::SeqCst);
+                while ready.load(Ordering::SeqCst) < 2 {
+                    std::hint::spin_loop();
+                }
+            };
+            let r = Arc::clone(&ready);
+            let submits = std::thread::spawn(move || {
+                BEFORE_SUBMIT.set(Some(Box::new(move || {
+                    let c = m.prepares.made.lock().unwrap()[0];
+                    c.inline.store(round % 2 == 0, Ordering::SeqCst);
+                    c.completes_in_release.store(true, Ordering::SeqCst);
+                    start(&r);
+                    // Some rounds submit a little later into the close than others.
+                    (0..round % 64 * 2).for_each(|_| std::hint::spin_loop());
+                })));
+                let mut task = task(route, round % 8 > 3);
+                let polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                (task, polled)
+            });
+            start(&ready);
+            if round % 4 < 2 {
+                set.close();
+            } else {
+                set.core.fail.bindings.end(&ServiceThread::new("mock"), &ReleaseSet::new());
+            }
+            let (mut task, mut polled) = submits.join().unwrap();
+            if polled.is_pending() {
+                polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            }
+            let c = m.prepares.made.lock().unwrap()[0];
+            let submitted = c.submissions.load(Ordering::SeqCst);
+            let expected = if submitted == 1 { Ok(()) } else { Err(ErrorCode::NotReady) };
+            assert_eq!(polled, Poll::Ready(expected), "round {round}, {submitted} submissions");
+            assert_eq!(c.released.load(Ordering::SeqCst), 1);
+        }
+    }
+
     /// What the handler captures may hold the last reference to the route set, or close it. No close waits
     /// for that: it may be the one that this one waits for.
     #[test]
@@ -4108,7 +4310,7 @@ mod tests {
         let cb = CompletionBox {
             call_id: route.inner.releases.alloc_id(),
             fail: Arc::clone(&route.inner.fail),
-            on_done: OnDone::Handler(Box::new(|_| panic!("a probe's panic"))),
+            on_done: Some(OnDone::Handler(Box::new(|_| panic!("a probe's panic")))),
         };
         // SAFETY: the call's one completion.
         unsafe { complete_ok(cb, &[]) };
@@ -4162,7 +4364,7 @@ mod tests {
         let call_id = route.inner.releases.alloc_id();
         let waiter = AsyncWaiter::new(false);
         for on_done in [OnDone::Handler(Box::new(move |_| done())), OnDone::Task(waiter.clone())] {
-            let cb = CompletionBox { call_id, fail: Arc::clone(&fail), on_done };
+            let cb = CompletionBox { call_id, fail: Arc::clone(&fail), on_done: Some(on_done) };
             // SAFETY: each call's one completion.
             unsafe { complete_ok(cb, &[0xA0]) };
         }

@@ -73,8 +73,9 @@ follows:
   `on_destroy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception for
   libraries that cannot stop and run in their own process). `destroy` waits for the call into the Runtime
   that a detached job is in, refuses every later one with `NOT_READY`, and ends its wait for a prepared
-  call's outcome with `CANCELLED`. Let it make no synchronous `call_*` that may take long: nothing can cancel
-  that, so `destroy` waits for the provider.
+  call's outcome with `CANCELLED`. If the call was not submitted yet, an `AsyncCall` ends with `NOT_READY`, and
+  a `PreparedCall`'s handler is dropped unrun. Let the job make no synchronous `call_*` that may take long:
+  nothing can cancel that, so `destroy` waits for the provider.
 - On a `Wait` lane, backpressure blocks the submitting thread (which on a direct route is the
   consumer's thread).
 - Blocking handlers **should periodically check `inv.is_cancelled()`** so Runtime drains finish
@@ -222,6 +223,8 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   never reach its provider. An `AsyncCall<T>` is cancelled the same way when its future is dropped.
 - The handler of a call that was never submitted does not run (IF l.2035). The call's release drops it, and with
   it what it captured, on the thread that releases the call: yours, or the one that closes the set.
+- An `AsyncCall<T>` is prepared and submitted in one go. When a close or `destroy` comes between the two, it ends
+  with `NOT_READY` [IMPL], like one that begins later: the call reached no provider.
 - `PreparedCall` and `AsyncCall<T>` handle all four INTERFACE §2.9.1 release cases automatically
   (including dropping inside a completion callback via hand-off, wiping unconsumed marked results,
   and sweeping forgotten calls on `RouteSet::close()`).
