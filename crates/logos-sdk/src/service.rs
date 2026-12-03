@@ -45,7 +45,14 @@ pub fn is_in_completion(id: u64) -> bool {
     id != 0 && ACTIVE_COMPLETION_ID.with(|c| c.get() == id)
 }
 
-/// RAII guard marking the current thread as inside a Runtime Control end callback (Fable S10).
+/// Marks the current thread as inside a Runtime Control end callback, until dropped (Fable S10).
+///
+/// **The SDK registers no such callback, so it enters no such guard.** It is for a module that registers
+/// one itself, with the raw binding's `observe_subscription_end` (`services.runtime_control()`): enter the
+/// guard first in that callback and keep it to the callback's end. The callback must not operate on the
+/// binding (IF l.1480), and without the guard the SDK does not know that it runs inside one. With it,
+/// [`submit_report_failure`](crate::report::submit_report_failure) leaves the report to the service
+/// thread, and a `RouteSet`'s operations on the binding are refused with `NOT_READY`.
 #[derive(Debug)]
 pub struct RcEndCallbackGuard {
     _private: (),
