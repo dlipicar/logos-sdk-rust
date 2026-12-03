@@ -5,15 +5,18 @@
 //! it — and runs handed-off releases and deferred failure reports serially under `panic::catch`.
 
 use crate::panic;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{JoinHandle, ThreadId};
 
 thread_local! {
-    /// Non-zero when this thread is currently inside a prepared-call completion callback,
-    /// storing the call's unique ID so `ReleaseSet` hands off self-release (IF l.2043).
-    static ACTIVE_COMPLETION_ID: Cell<u64> = const { Cell::new(0) };
+    /// The prepared calls whose completion callbacks this thread is inside, the innermost last: none of
+    /// them may be released here (IF l.2043). No destructor, which a Runtime's thread would have to run in
+    /// this library at its end: the last guard frees it.
+    static ACTIVE_COMPLETIONS: RefCell<ManuallyDrop<Vec<u64>>> =
+        const { RefCell::new(ManuallyDrop::new(Vec::new())) };
 
     /// Nesting depth of Runtime Control subscription-end callbacks on this thread. While > 0,
     /// `report_failure` must be deferred to the service thread (IF l.1480; Fable S10).
@@ -23,31 +26,39 @@ thread_local! {
 /// RAII guard marking the current thread as inside a prepared-call completion callback for `id`.
 #[derive(Debug)]
 pub struct CompletionGuard {
-    prev: u64,
+    id: u64,
 }
 
 impl CompletionGuard {
-    /// Marks `id` as the active completion callback on this thread.
+    /// Marks `id` as the active completion callback on this thread. The ones it runs inside stay marked.
     pub fn enter(id: u64) -> Self {
-        let prev = ACTIVE_COMPLETION_ID.with(|c| c.replace(id));
-        CompletionGuard { prev }
+        ACTIVE_COMPLETIONS.with(|c| c.borrow_mut().push(id));
+        CompletionGuard { id }
     }
 }
 
 impl Drop for CompletionGuard {
     fn drop(&mut self) {
-        ACTIVE_COMPLETION_ID.with(|c| c.set(self.prev));
+        ACTIVE_COMPLETIONS.with(|c| {
+            let mut active = c.borrow_mut();
+            if let Some(i) = active.iter().rposition(|id| *id == self.id) {
+                active.remove(i);
+            }
+            if active.is_empty() {
+                active.shrink_to_fit();
+            }
+        });
     }
 }
 
 /// Returns `true` if the current thread is inside the completion callback for `id`.
 pub fn is_in_completion(id: u64) -> bool {
-    id != 0 && ACTIVE_COMPLETION_ID.with(|c| c.get() == id)
+    id != 0 && ACTIVE_COMPLETIONS.with(|c| c.borrow().contains(&id))
 }
 
 /// Whether the current thread is inside any prepared call's completion callback.
 pub(crate) fn is_in_any_completion() -> bool {
-    ACTIVE_COMPLETION_ID.with(|c| c.get() != 0)
+    ACTIVE_COMPLETIONS.with(|c| !c.borrow().is_empty())
 }
 
 /// Marks the current thread as inside a Runtime Control end callback, until dropped (Fable S10).
@@ -261,6 +272,10 @@ mod tests {
             assert!(!is_in_completion(7));
             let _g2 = RcEndCallbackGuard::enter();
             assert!(is_in_rc_end_callback());
+            let inner = CompletionGuard::enter(7);
+            assert!(is_in_completion(7) && is_in_completion(42), "the outer one is still running");
+            drop(inner);
+            assert!(!is_in_completion(7) && is_in_completion(42));
         }
         assert!(!is_in_completion(42));
         assert!(!is_in_rc_end_callback());

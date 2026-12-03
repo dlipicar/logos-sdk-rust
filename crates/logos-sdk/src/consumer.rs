@@ -35,6 +35,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -1951,11 +1952,22 @@ impl RouteSet {
     ///
     /// Inside an event handler or a subscription's end handler it does not wait for the handler it runs
     /// in. A later close from outside does.
+    ///
+    /// **Inside a completion handler of one of the set's own calls the first close is refused**, with a
+    /// line on standard error, and changes nothing: that call cannot be released there (IF l.2043). Close
+    /// the set from outside. A drop there leaves the close to a thread of its own, which nobody waits for.
     pub fn close(&self) {
         let me = std::thread::current().id();
         let first = {
             let mut g = self.lock_closing();
             match g.closer {
+                None if self.releases.completes_here() => {
+                    panic::log_line(
+                        "a route set's close inside a completion handler of one of its own calls is \
+                         refused, and the set stays open (INTERFACE l.2043): close it from outside",
+                    );
+                    return;
+                }
                 None => {
                     g.closer = Some(me);
                     true
@@ -2018,7 +2030,34 @@ impl RouteSet {
 
 impl Drop for RouteSet {
     fn drop(&mut self) {
-        self.close();
+        if !self.releases.completes_here() {
+            self.close();
+            return;
+        }
+        // A close would wait for the callback this is inside. Without a thread the set stays as it is.
+        let set = ManuallyDrop::new(RouteSet {
+            rc_addr: self.rc_addr,
+            releases: Arc::clone(&self.releases),
+            service: Arc::clone(&self.service),
+            handoff: Arc::clone(&self.handoff),
+            fail: Arc::clone(&self.fail),
+            routes: std::mem::take(&mut self.routes),
+            sub_cbs_all: std::mem::take(&mut self.sub_cbs_all),
+            closing: Mutex::default(),
+            closing_done: Condvar::new(),
+        });
+        let closes = threads::start("lcn-close".to_owned(), move || {
+            panic::guard_thread();
+            drop(ManuallyDrop::into_inner(set));
+        });
+        let what = match closes {
+            Ok(_) => "a thread of its own closes it",
+            Err(_) => "the thread that would close it did not start, so it stays open",
+        };
+        panic::log_line(&format!(
+            "a route set was dropped inside a completion handler of one of its own calls (INTERFACE \
+             l.2043): {what}"
+        ));
     }
 }
 
@@ -2033,6 +2072,7 @@ mod tests {
     #[test]
     fn release_cases_1_to_4_work_without_deadlock_or_leak() {
         static IN_COMPLETION_RELEASED: AtomicBool = AtomicBool::new(false);
+        static CASE_1: AtomicU64 = AtomicU64::new(0);
         static RELEASE_COUNT: AtomicUsize = AtomicUsize::new(0);
         static CANCEL_COUNT: AtomicUsize = AtomicUsize::new(0);
         static SUBMIT_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -2069,7 +2109,7 @@ mod tests {
 
         unsafe extern "C" fn m_release(call: *mut LogosAsyncCall) {
             // Case 1 witness: release MUST NEVER run while inside its own completion callback!
-            if crate::service::is_in_completion(1) {
+            if is_in_completion(CASE_1.load(Ordering::SeqCst)) {
                 IN_COMPLETION_RELEASED.store(true, Ordering::SeqCst);
             }
             RELEASE_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -2099,6 +2139,7 @@ mod tests {
         let holder: Arc<Mutex<Option<PreparedCall>>> = Arc::new(Mutex::new(None));
         let holder_cb = Arc::clone(&holder);
         let id1 = rels.alloc_id();
+        CASE_1.store(id1, Ordering::SeqCst);
         let cb_ptr = Box::into_raw(Box::new(CompletionBox {
             fail: Arc::new(FailState::new()),
             call_id: id1,
@@ -3132,14 +3173,19 @@ mod tests {
     }
 
     /// A set over a binding that materializes one route, which lives as long as the test.
-    fn leaked_set() -> (&'static RouteSet, Route, &'static MockRoute) {
+    fn owned_set() -> (RouteSet, Route, &'static MockRoute) {
         let (handle, m) = mock_handle(|| {});
         let control = Box::leak(Box::new(MockControl(handle, Box::new(|| {}))));
         let state = (&raw mut *control).cast::<c_void>();
         let rc = Box::leak(Box::new(LogosRuntimeControlBinding { vtable: &MOCK_CONTROL, state }));
-        let set: &'static RouteSet = Box::leak(Box::new(mock_set(rc)));
+        let set = mock_set(rc);
         let route = set.materialize("r", [0; 32], &[0xA0], None).unwrap();
         (set, route, m)
+    }
+
+    fn leaked_set() -> (&'static RouteSet, Route, &'static MockRoute) {
+        let (set, route, m) = owned_set();
+        (Box::leak(Box::new(set)), route, m)
     }
 
     /// A prepared call whose Runtime side releases it as INTERFACE §2.9.1 says: the release waits for the
@@ -3459,6 +3505,122 @@ mod tests {
             drop(gate_tx);
             for closer in closers {
                 assert_eq!(closer.recv_timeout(HUNG), Ok(true));
+            }
+        }
+    }
+
+    /// The SDK's lines on standard error from this test, run in a child process. `None` is the child.
+    fn lines_of_a_child(test: &str) -> Option<Vec<String>> {
+        const CHILD: &str = "LCN_LINES_OF_A_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return None;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("consumer::tests::{test}"), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        Some(err.lines().filter(|l| l.starts_with("logos-sdk")).map(str::to_owned).collect())
+    }
+
+    /// [SPEC INTERFACE l.2041-2043] A close cannot release a call inside that call's own completion
+    /// callback, and cannot wait there for somebody else's release of it. So it is refused, and a close from
+    /// outside does it all. A close of another set goes on.
+    #[test]
+    fn a_close_in_an_own_completion_is_refused() {
+        if let Some(lines) = lines_of_a_child("a_close_in_an_own_completion_is_refused") {
+            let line = "logos-sdk: a route set's close inside a completion handler of one of its own calls \
+                        is refused, and the set stays open (INTERFACE l.2043): close it from outside";
+            assert_eq!(lines, [line; 4], "one line for each refusal");
+            return;
+        }
+        for case in ["plain", "inside submit", "under another completion", "a release waits for it"]
+        {
+            let (set, _route, m) = leaked_set();
+            let (other, _other_route, other_m) = leaked_set();
+            let (_other_call, other_c) = mock_prepare_on(other, |_| {});
+            let released_elsewhere = case == "a release waits for it";
+            let own = Arc::new(std::sync::OnceLock::<(u64, &'static MockCall)>::new());
+            let o = Arc::clone(&own);
+            let (call, c) = mock_prepare_on(set, move |_| {
+                let _inner =
+                    (case == "under another completion").then(|| CompletionGuard::enter(u64::MAX));
+                if released_elsewhere {
+                    let (id, c) = *o.get().unwrap();
+                    on_a_thread(move || set.releases.release_id(id));
+                    until("no release", || c.releases_begun.load(Ordering::SeqCst) == 1);
+                }
+                other.close();
+                set.close();
+            });
+            own.set((call.inner.call_id, c)).ok().unwrap();
+            c.inline.store(case == "inside submit", Ordering::SeqCst);
+            let completed = on_a_thread(move || {
+                call.submit();
+                c.complete();
+                call
+            });
+            let call = completed.recv_timeout(HUNG).expect(case);
+            let released = |c: &MockCall, m: &MockRoute| {
+                (c.released.load(Ordering::SeqCst), m.released.load(Ordering::SeqCst))
+            };
+            assert_eq!(released(other_c, other_m), (1, 1), "the other set's close");
+            assert!(!set.is_closed());
+            assert_eq!(m.released.load(Ordering::SeqCst), 0, "the refused close changed something");
+            assert_eq!(
+                c.releases_begun.load(Ordering::SeqCst),
+                usize::from(released_elsewhere),
+                "{case}"
+            );
+
+            let closed = on_a_thread(move || set.close());
+            closed.recv_timeout(HUNG).expect("the later close");
+            drop(call);
+            assert_eq!(released(c, m), (1, 1));
+        }
+    }
+
+    /// [SPEC INTERFACE l.2043] A drop cannot be refused: a thread of its own closes the set. Without one the
+    /// set stays as it is.
+    #[test]
+    fn a_set_dropped_in_an_own_completion_is_closed_elsewhere() {
+        if let Some(lines) =
+            lines_of_a_child("a_set_dropped_in_an_own_completion_is_closed_elsewhere")
+        {
+            let line = "logos-sdk: a route set was dropped inside a completion handler of one of its own \
+                        calls (INTERFACE l.2043): ";
+            let what = [
+                "a thread of its own closes it",
+                "the thread that would close it did not start, so it stays open",
+            ];
+            assert_eq!(lines, what.map(|w| format!("{line}{w}")));
+            return;
+        }
+        for starts in [true, false] {
+            let (set, _route, m) = owned_set();
+            let set = Arc::new(set);
+            let last = Arc::clone(&set);
+            let (call, c) = mock_prepare_on(&set, move |_| {
+                threads::fail_start(usize::from(!starts));
+                drop(last);
+                threads::fail_start(0);
+            });
+            drop(set);
+            let completed = on_a_thread(move || {
+                call.submit();
+                c.complete();
+                call
+            });
+            let call = completed.recv_timeout(HUNG).expect("the close waited for itself");
+            if starts {
+                until("nobody closed the set", || m.released.load(Ordering::SeqCst) == 1);
+                drop(call);
+                assert_eq!(c.released.load(Ordering::SeqCst), 1);
+            } else {
+                assert_eq!(c.releases_begun.load(Ordering::SeqCst), 0);
+                assert_eq!(m.released.load(Ordering::SeqCst), 0);
             }
         }
     }

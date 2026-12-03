@@ -23,7 +23,7 @@ use crate::cbor;
 use crate::failure::ErrorCode;
 use crate::panic;
 use crate::runtime_control::logos::runtime_control::{Reason, ReportFailureRequest};
-use crate::service::{CompletionGuard, ServiceThread, is_in_rc_end_callback};
+use crate::service::{CompletionGuard, ServiceThread, is_in_completion, is_in_rc_end_callback};
 use crate::threads::Worker;
 use crate::typed::{BoundedText, Encode};
 use std::collections::HashMap;
@@ -191,9 +191,11 @@ impl Drop for PinnedCallSlot {
     }
 }
 
+/// The next prepared call's id. One sequence for every set, so that a completion's mark names its call.
+static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Per-instance set of live prepared calls (Fable S7: one releaser per entry, swept at destroy).
 pub struct ReleaseSet {
-    next_id: AtomicU64,
     calls: Mutex<Calls>,
     /// A release returned.
     released: Condvar,
@@ -225,12 +227,7 @@ impl Default for ReleaseSet {
 impl ReleaseSet {
     /// Creates an empty release set.
     pub fn new() -> Self {
-        ReleaseSet {
-            next_id: AtomicU64::new(1),
-            calls: Mutex::default(),
-            released: Condvar::new(),
-            workers: Mutex::default(),
-        }
+        ReleaseSet { calls: Mutex::default(), released: Condvar::new(), workers: Mutex::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Calls> {
@@ -238,7 +235,7 @@ impl ReleaseSet {
     }
 
     pub(crate) fn alloc_id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::Relaxed)
+        NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed)
     }
 
     pub(crate) fn register_call(&self, id: u64, call: LogosAsyncCall) {
@@ -311,6 +308,14 @@ impl ReleaseSet {
         {
             g.waiting -= 1;
         }
+    }
+
+    /// Whether this thread is inside the completion callback of a call that is not released yet. Its
+    /// release waits for that callback (IF l.2041-2043), so this thread can neither make it nor wait for it.
+    pub(crate) fn completes_here(&self) -> bool {
+        let g = self.lock();
+        let mut ids = g.live.keys().chain(g.releasing.iter().map(|(id, _)| id));
+        ids.any(|id| is_in_completion(*id))
     }
 
     /// Keeps the worker thread this is for a later [`join_workers`](Self::join_workers).
