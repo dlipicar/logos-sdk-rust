@@ -174,6 +174,10 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   returned (IF l.1937).
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
   drains queued events and ends the subscription with `MODULE_ERROR`.
+- A typed subscription also ends with `MODULE_ERROR` at an event that does not decode (IF l.1472). Here the
+  queued events are dropped, because the lost one comes before them, and one line on standard error names the
+  event. The cause is a fault that repeats, so subscribing again at once may loop. A raw subscription gets the
+  bytes as they are.
 - Keep a submitted `PreparedCall` until its completion ran, or until `destroy`. Dropping it releases it, and
   that cancels a call that has no outcome yet (IF l.2041): a call that is submitted and dropped at once may
   never reach its provider. An `AsyncCall<T>` is cancelled the same way when its future is dropped.

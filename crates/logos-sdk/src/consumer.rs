@@ -468,7 +468,11 @@ impl<Resp> Future for AsyncCall<Resp> {
 /// Callback invoked for each delivered event payload.
 pub type EventCallback = Box<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
 
-/// Callback invoked once when a subscription ends (by Runtime or G339 overflow).
+/// Delivers one event to the author's handler, or names the event that does not decode.
+type Deliver = Box<dyn Fn(Vec<u8>) -> Result<(), &'static CStr> + Send + Sync + 'static>;
+
+/// Callback invoked once when a subscription ends (by Runtime, G339 overflow, or a typed event that
+/// does not decode).
 pub type SubscriptionEndCallback = Box<dyn FnOnce(ErrorCode) + Send + 'static>;
 
 /// Callback invoked when a route ends.
@@ -489,7 +493,7 @@ struct SubShared {
     sub_id: AtomicU64,
     delivery_bound: usize,
     route_weak: Weak<RouteInner>,
-    on_event: EventCallback,
+    deliver: Deliver,
     on_end: Mutex<Option<SubscriptionEndCallback>>,
     end_fired: AtomicBool,
     unsubscribed: AtomicBool,
@@ -508,13 +512,31 @@ impl SubShared {
         ACTIVE_SUB.with(|c| std::ptr::eq(c.get(), self))
     }
 
-    /// Unsubscribes at the Runtime, once, if it has the subscription.
-    fn unsubscribe_at_runtime(&self) -> Result<(), Failure> {
+    /// Unsubscribes at the Runtime, once, if it has the subscription. `None` when that was done, or
+    /// begun, before.
+    fn unsubscribe_at_runtime(&self) -> Option<Result<(), Failure>> {
         let admitted = self.queue.lock().unwrap_or_else(|p| p.into_inner()).admitted;
-        if self.unsubscribed.swap(true, Ordering::SeqCst) || !admitted {
-            return Ok(());
+        if self.unsubscribed.swap(true, Ordering::SeqCst) {
+            return None;
         }
-        self.route_weak.upgrade().map_or(Ok(()), |route| route.raw_unsubscribe(self.id()))
+        let route = self.route_weak.upgrade().filter(|_| admitted);
+        Some(route.map_or(Ok(()), |route| route.raw_unsubscribe(self.id())))
+    }
+
+    /// Ends the subscription at an event that does not decode: it cannot be delivered, and neither
+    /// may those behind it (IF l.1472). Not after the author's own unsubscription.
+    fn end_undecodable(&self, event: &CStr) {
+        {
+            let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+            g.closed = true;
+            // No event is marked [SPEC INTERFACE §1.2.1], so none is wiped.
+            g.events.clear();
+        }
+        if self.unsubscribe_at_runtime().is_some() {
+            let event = event.to_string_lossy();
+            panic::log_line(&format!("the event {event} does not decode: its subscription ends"));
+            self.fire_end_once(ErrorCode::Module);
+        }
     }
 
     fn fire_end_once(&self, reason: ErrorCode) {
@@ -553,7 +575,7 @@ impl SubShared {
     }
 
     fn unsubscribe_and_stop(&self) -> Result<(), Failure> {
-        let res = self.unsubscribe_at_runtime();
+        let res = self.unsubscribe_at_runtime().unwrap_or(Ok(()));
         let self_unsub = self.in_own_handler();
         {
             let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -595,8 +617,15 @@ fn subscription_delivery_loop(sub: Arc<SubShared>) {
         };
         match step {
             Ok(bytes) => {
-                let _guard = RouteCallbackGuard::enter_subscription(&sub);
-                sub.fail.guard_callback("event handler", || (sub.on_event)(bytes));
+                let mut delivered = Ok(());
+                {
+                    let _guard = RouteCallbackGuard::enter_subscription(&sub);
+                    sub.fail.guard_callback("event handler", || delivered = (sub.deliver)(bytes));
+                }
+                if let Err(event) = delivered {
+                    sub.end_undecodable(event);
+                    break;
+                }
             }
             Err(Some(reason)) => {
                 if reason == ErrorCode::Module {
@@ -1221,6 +1250,20 @@ impl Route {
         on_event: EventCallback,
         on_end: Option<SubscriptionEndCallback>,
     ) -> Result<Subscription, Failure> {
+        let deliver: Deliver = Box::new(move |bytes| {
+            on_event(bytes);
+            Ok(())
+        });
+        self.subscribe_deliver(event_id, delivery_bound, deliver, on_end)
+    }
+
+    fn subscribe_deliver(
+        &self,
+        event_id: &CStr,
+        delivery_bound: usize,
+        deliver: Deliver,
+        on_end: Option<SubscriptionEndCallback>,
+    ) -> Result<Subscription, Failure> {
         self.check_usable()?;
         // Held until the subscription is recorded, so a release finds it.
         let _operation = self.inner.begin_operation()?;
@@ -1231,7 +1274,7 @@ impl Route {
             sub_id: AtomicU64::new(0),
             delivery_bound: bound,
             route_weak: Arc::downgrade(&self.inner),
-            on_event,
+            deliver,
             on_end: Mutex::new(on_end),
             end_fired: AtomicBool::new(false),
             unsubscribed: AtomicBool::new(false),
@@ -1293,18 +1336,19 @@ impl Route {
         Ok(Subscription { inner: placeholder_sub })
     }
 
-    /// Subscribes to a typed [`Event`] on this route.
+    /// Subscribes to a typed [`Event`] on this route. An event that does not decode ends the
+    /// subscription with `MODULE_ERROR`: neither it nor the events behind it are delivered [G339].
     pub fn subscribe<E: Event + 'static>(
         &self,
         on_event: impl Fn(E) + Send + Sync + 'static,
         on_end: Option<SubscriptionEndCallback>,
     ) -> Result<Subscription, Failure> {
-        let cb: EventCallback = Box::new(move |bytes| {
-            if let Ok(ev) = decode_checked_response::<E>(&bytes, false) {
-                on_event(ev);
-            }
+        let deliver: Deliver = Box::new(move |bytes| {
+            let event = decode_checked_response::<E>(&bytes, false).map_err(|_| E::EVENT_ID)?;
+            on_event(event);
+            Ok(())
         });
-        self.subscribe_raw(E::EVENT_ID, cb, on_end)
+        self.subscribe_deliver(E::EVENT_ID, MAX_SUBSCRIPTION_DELIVERIES, deliver, on_end)
     }
 
     /// Releases this route handle explicitly, after the operation in progress on another thread
@@ -1807,6 +1851,9 @@ impl Drop for RouteSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_control::logos::runtime_control::{
+        InventoryChangedEvent, InventoryCollection,
+    };
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -2439,6 +2486,106 @@ mod tests {
             assert_eq!(seen.load(Ordering::SeqCst), 1, "what the bound admitted");
             assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id()]);
         }
+    }
+
+    /// [G339, SPEC INTERFACE §2.5] "A binding MUST NOT discard an individual event admitted to an
+    /// active subscription; it delivers every such event in order or ends the subscription." A typed
+    /// event that does not decode cannot be delivered, so it ends it.
+    #[test]
+    fn an_event_that_does_not_decode_ends_its_subscription() {
+        const SECRET: &[u8] = b"\x6Ca-planted-ev";
+        const CHILD: &str = "LCN_UNDECODABLE_EVENT_CHILD";
+        const NAME: &str = "an_event_that_does_not_decode_ends_its_subscription";
+        if std::env::var_os(CHILD).is_none() {
+            // What it leaves on standard error is read from a child process.
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("consumer::tests::{NAME}"), "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+            let line = "logos-sdk: the event logos.runtime_control.inventory_changed_event does not \
+                        decode: its subscription ends";
+            assert!(!err.contains("a-planted"), "the payload is on standard error: {err}");
+            let lines: Vec<_> = err.lines().filter(|l| l.starts_with("logos-sdk")).collect();
+            assert_eq!(lines, [line; 4], "one line for each subscription that ended");
+            return;
+        }
+
+        let good =
+            || typed::to_cbor(&InventoryChangedEvent { collection: InventoryCollection::Modules });
+        type Runs = std::sync::mpsc::Receiver<()>;
+        type Ends = std::sync::mpsc::Receiver<ErrorCode>;
+        // `queue` is in the queue before the worker looks at it.
+        let subscribe =
+            |route: &Route, queue: &[Vec<u8>], own: bool| -> (Subscription, Runs, Ends) {
+                let (tx, runs) = std::sync::mpsc::channel();
+                let (end_tx, ends) = std::sync::mpsc::channel();
+                let cell: Arc<Mutex<Option<Subscription>>> = Arc::default();
+                let c = Arc::clone(&cell);
+                let on_event = move |_: InventoryChangedEvent| {
+                    tx.send(()).unwrap();
+                    if own {
+                        c.lock().unwrap().take().unwrap().unsubscribe().unwrap();
+                    }
+                };
+                let on_end: SubscriptionEndCallback =
+                    Box::new(move |code| end_tx.send(code).unwrap());
+                let sub = route.subscribe(on_event, Some(on_end)).unwrap();
+                *cell.lock().unwrap() = Some(sub.clone());
+                sub.inner.queue.lock().unwrap().events.extend(queue.iter().cloned());
+                sub.inner.cv.notify_all();
+                (sub, runs, ends)
+            };
+        let quiet = std::time::Duration::from_millis(100);
+        let unsubscribed = |m: &MockRoute| m.unsubscribed.lock().unwrap().clone();
+
+        // Not CBOR, no event's map, and no bytes. One that decodes is behind it, and one is before
+        // the last.
+        for (bad, before) in [(&[0xFFu8][..], 0), (SECRET, 0), (&[], 0), (SECRET, 1)] {
+            let (route, m) = mock_route(|| {});
+            let mut queue = vec![good(); before];
+            queue.extend([bad.to_vec(), good()]);
+            let (sub, runs, ends) = subscribe(&route, &queue, false);
+            assert_eq!(ends.recv_timeout(HUNG), Ok(ErrorCode::Module));
+            assert_eq!(unsubscribed(m), [sub.id()], "unsubscribed at the Runtime");
+            sub.inner.push_event(good());
+            assert!(sub.inner.queue.lock().unwrap().events.is_empty(), "still accepts events");
+            assert_eq!(sub.unsubscribe(), Ok(()));
+            route.release();
+            assert_eq!(runs.try_iter().count(), before, "only what came before it is delivered");
+            assert_eq!(ends.try_iter().count(), 0, "ended once");
+            assert_eq!(unsubscribed(m), [sub.id()], "unsubscribed once");
+        }
+
+        // After the author's own unsubscription there is nothing to end.
+        let (route, m) = mock_route(|| {});
+        let (sub, runs, ends) = subscribe(&route, &[good(), SECRET.to_vec()], true);
+        assert_eq!(runs.recv_timeout(HUNG), Ok(()));
+        assert!(ends.recv_timeout(quiet).is_err(), "ended after the author's unsubscription");
+        route.release();
+        assert_eq!(unsubscribed(m), [sub.id()]);
+        assert_eq!(ends.try_iter().count(), 0);
+
+        // A failed instance starts no handler, so it decodes nothing.
+        let (route, _) = mock_route(|| {});
+        route.inner.fail.fail("failed".to_owned());
+        let (_sub, runs, ends) = subscribe(&route, &[SECRET.to_vec()], false);
+        assert!(ends.recv_timeout(quiet).is_err(), "ended on a failed instance");
+        route.release();
+        assert_eq!((runs.try_iter().count(), ends.try_iter().count()), (0, 0));
+
+        // A raw subscription gets the bytes as they are.
+        let (route, m) = mock_route(|| {});
+        let (tx, raw) = std::sync::mpsc::channel();
+        let on_event: EventCallback = Box::new(move |bytes| tx.send(bytes).unwrap());
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        for bytes in [SECRET, &[], &[0xA0]] {
+            sub.inner.push_event(bytes.to_vec());
+            assert_eq!(raw.recv_timeout(HUNG), Ok(bytes.to_vec()));
+        }
+        assert_eq!(unsubscribed(m), []);
     }
 
     // A Runtime Control binding that materializes one route, after it ran its state.
