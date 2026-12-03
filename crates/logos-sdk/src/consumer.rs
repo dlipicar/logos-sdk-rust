@@ -580,6 +580,8 @@ impl SubShared {
         {
             let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
             g.closed = true;
+            // IF l.1408. No event is marked [SPEC INTERFACE §1.2.1], so none is wiped.
+            g.events.clear();
             self.cv.notify_all();
         }
         if !self_unsub {
@@ -2570,6 +2572,16 @@ mod tests {
         assert_eq!(unsubscribed(m), [sub.id()]);
         assert_eq!(ends.try_iter().count(), 0);
 
+        // Nor once it has begun, when the worker got to the event first.
+        let (route, m) = mock_route(|| {});
+        let (sub, _runs, ends) = subscribe(&route, &[], false);
+        assert_eq!(sub.inner.unsubscribe_at_runtime(), Some(Ok(())));
+        sub.inner.push_event(SECRET.to_vec());
+        assert!(ends.recv_timeout(quiet).is_err(), "ended during the author's unsubscription");
+        route.release();
+        assert_eq!(unsubscribed(m), [sub.id()]);
+        assert_eq!(ends.try_iter().count(), 0);
+
         // A failed instance starts no handler, so it decodes nothing.
         let (route, _) = mock_route(|| {});
         route.inner.fail.fail("failed".to_owned());
@@ -2588,6 +2600,46 @@ mod tests {
             assert_eq!(raw.recv_timeout(HUNG), Ok(bytes.to_vec()));
         }
         assert_eq!(unsubscribed(m), []);
+    }
+
+    /// [SPEC INTERFACE §2.5] "Deactivation of the subscription discards its queued deliveries" (l.1408):
+    /// those in the SDK's queue too.
+    #[test]
+    fn an_unsubscription_discards_the_queue() {
+        for own in [true, false] {
+            let (route, m) = mock_route(|| {});
+            let cell: Arc<Mutex<Option<Subscription>>> = Arc::default();
+            let (entered_tx, entered) = std::sync::mpsc::channel();
+            let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+            let (c, gate) = (Arc::clone(&cell), Mutex::new(gate));
+            let on_event: EventCallback = Box::new(move |_| {
+                entered_tx.send(()).unwrap();
+                if own {
+                    c.lock().unwrap().as_ref().unwrap().unsubscribe().unwrap();
+                } else {
+                    let _ = gate.lock().unwrap().recv_timeout(HUNG);
+                }
+            });
+            let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+            *cell.lock().unwrap() = Some(sub.clone());
+            sub.inner.queue.lock().unwrap().events.extend(vec![vec![0xA0]; 3]);
+            sub.inner.cv.notify_all();
+            entered.recv_timeout(HUNG).unwrap();
+            if !own {
+                let s = sub.clone();
+                let unsubscribes = std::thread::spawn(move || s.unsubscribe());
+                while !sub.inner.queue.lock().unwrap().closed {
+                    std::thread::yield_now();
+                }
+                drop(gate_tx);
+                assert_eq!(unsubscribes.join().unwrap(), Ok(()));
+            }
+            // Its worker has ended when the release returns.
+            route.release();
+            cell.lock().unwrap().take();
+            assert_eq!(entered.try_iter().count(), 0, "a handler began after the unsubscription");
+            assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id()]);
+        }
     }
 
     // A Runtime Control binding that materializes one route, after it ran its state.
