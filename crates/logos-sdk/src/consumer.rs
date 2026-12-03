@@ -50,20 +50,31 @@ thread_local! {
     /// (handler-rule check, IF l.1934-1940).
     static ACTIVE_ROUTE_ID: Cell<u64> = const { Cell::new(0) };
 
-    /// Non-zero when this thread is executing a subscription's event handler
-    /// (allows self-unsubscribe, IF l.1934-1940).
-    static ACTIVE_SUB_ID: Cell<u64> = const { Cell::new(0) };
+    /// The subscription whose handler this thread is executing, which may unsubscribe it (IF
+    /// l.1934-1940), or null. Only its address says which one it is: identifiers are the Runtime's,
+    /// any value is one, and two routes may have equal ones.
+    static ACTIVE_SUB: Cell<*const SubShared> = const { Cell::new(std::ptr::null()) };
 }
 
 struct RouteCallbackGuard {
     prev_route: u64,
-    prev_sub: u64,
+    prev_sub: *const SubShared,
 }
 
 impl RouteCallbackGuard {
-    fn enter(route_id: u64, sub_id: u64) -> Self {
+    /// The route's end handler.
+    fn enter(route_id: u64) -> Self {
+        Self::replace(route_id, std::ptr::null())
+    }
+
+    /// One of the subscription's handlers.
+    fn enter_subscription(sub: &SubShared) -> Self {
+        Self::replace(sub.route_id, sub)
+    }
+
+    fn replace(route_id: u64, sub: *const SubShared) -> Self {
         let prev_route = ACTIVE_ROUTE_ID.with(|c| c.replace(route_id));
-        let prev_sub = ACTIVE_SUB_ID.with(|c| c.replace(sub_id));
+        let prev_sub = ACTIVE_SUB.with(|c| c.replace(sub));
         RouteCallbackGuard { prev_route, prev_sub }
     }
 }
@@ -71,7 +82,7 @@ impl RouteCallbackGuard {
 impl Drop for RouteCallbackGuard {
     fn drop(&mut self) {
         ACTIVE_ROUTE_ID.with(|c| c.set(self.prev_route));
-        ACTIVE_SUB_ID.with(|c| c.set(self.prev_sub));
+        ACTIVE_SUB.with(|c| c.set(self.prev_sub));
     }
 }
 
@@ -487,8 +498,16 @@ impl SubShared {
 
     /// Whether this thread is executing one of this subscription's handlers.
     fn in_own_handler(&self) -> bool {
-        let sid = self.id();
-        sid != 0 && is_in_route_handler(self.route_id) && ACTIVE_SUB_ID.with(|c| c.get() == sid)
+        ACTIVE_SUB.with(|c| std::ptr::eq(c.get(), self))
+    }
+
+    /// Unsubscribes at the Runtime, once, if it has the subscription.
+    fn unsubscribe_at_runtime(&self) -> Result<(), Failure> {
+        let admitted = self.queue.lock().unwrap_or_else(|p| p.into_inner()).admitted;
+        if self.unsubscribed.swap(true, Ordering::SeqCst) || !admitted {
+            return Ok(());
+        }
+        self.route_weak.upgrade().map_or(Ok(()), |route| route.raw_unsubscribe(self.id()))
     }
 
     fn fire_end_once(&self, reason: ErrorCode) {
@@ -497,7 +516,7 @@ impl SubShared {
         }
         let cb = self.on_end.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(f) = cb {
-            let _guard = RouteCallbackGuard::enter(self.route_id, self.id());
+            let _guard = RouteCallbackGuard::enter_subscription(self);
             self.fail.guard_callback("subscription end handler", move || f(reason));
         }
     }
@@ -527,14 +546,7 @@ impl SubShared {
     }
 
     fn unsubscribe_and_stop(&self) -> Result<(), Failure> {
-        let first = !self.unsubscribed.swap(true, Ordering::SeqCst);
-        let mut res = Ok(());
-        let sid = self.id();
-        if first && sid != 0 {
-            if let Some(route) = self.route_weak.upgrade() {
-                res = route.raw_unsubscribe(sid);
-            }
-        }
+        let res = self.unsubscribe_at_runtime();
         let self_unsub = self.in_own_handler();
         {
             let mut g = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -576,17 +588,12 @@ fn subscription_delivery_loop(sub: Arc<SubShared>) {
         };
         match step {
             Ok(bytes) => {
-                let _guard = RouteCallbackGuard::enter(sub.route_id, sub.id());
+                let _guard = RouteCallbackGuard::enter_subscription(&sub);
                 sub.fail.guard_callback("event handler", || (sub.on_event)(bytes));
             }
             Err(Some(reason)) => {
-                if reason == ErrorCode::Module && !sub.unsubscribed.swap(true, Ordering::SeqCst) {
-                    let sid = sub.id();
-                    if sid != 0 {
-                        if let Some(route) = sub.route_weak.upgrade() {
-                            let _ = route.raw_unsubscribe(sid);
-                        }
-                    }
+                if reason == ErrorCode::Module {
+                    let _ = sub.unsubscribe_at_runtime();
                 }
                 sub.fire_end_once(reason);
                 break;
@@ -690,7 +697,7 @@ unsafe extern "C" fn route_end_trampoline(reason: LogosErrorCode, user_data: *mu
         let st = unsafe { &*user_data.cast::<RouteCbState>() };
         if let Some(inner) = st.inner.upgrade() {
             let code = ErrorCode::from_raw(reason).unwrap_or(ErrorCode::Module);
-            let _guard = RouteCallbackGuard::enter(st.route_id, 0);
+            let _guard = RouteCallbackGuard::enter(st.route_id);
             if let Some(cb) = &inner.on_end {
                 inner.fail.guard_callback("route end handler", || cb(code));
             }
@@ -1255,7 +1262,7 @@ impl Route {
             )
         };
         if r.code != ErrorCode::Ok.raw() {
-            // Its id is none, so this stops the worker and calls no one.
+            // It was not admitted, so this stops the worker and calls no one.
             let _ = placeholder_sub.unsubscribe_and_stop();
             // SAFETY: a failed `subscribe` does not invoke the handler (INTERFACE §2.5).
             unsafe { drop(Box::from_raw(cb_ptr)) };
@@ -1948,8 +1955,12 @@ mod tests {
         overlaps: AtomicUsize,
         operations: AtomicUsize,
         released: AtomicUsize,
-        /// `subscribe` delivers an event before it returns.
-        early_event: AtomicBool,
+        /// The events that `subscribe` delivers before it returns.
+        early_events: AtomicUsize,
+        /// `subscribe` answers the identifier 0.
+        zero_ids: AtomicBool,
+        /// What `unsubscribe` was called with.
+        unsubscribed: Mutex<Vec<LogosSubscriptionId>>,
         /// What a call runs while it is in progress.
         in_call: Box<dyn Fn() + Send + Sync>,
     }
@@ -2015,22 +2026,30 @@ mod tests {
         unsafe {
             let m = mock(route);
             m.during(pause);
-            if m.early_event.load(Ordering::SeqCst) {
+            let early = m.early_events.load(Ordering::SeqCst);
+            for _ in 0..early {
                 handler.unwrap()(c"a.b_event".as_ptr(), [0xA0u8].as_ptr(), 1, user_data);
+            }
+            if early > 0 {
                 // Time for a worker that would not wait for the id.
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            *out = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+            *out = match m.zero_ids.load(Ordering::SeqCst) {
+                true => 0,
+                false => NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed),
+            };
         }
         LogosResult::OK
     }
 
     unsafe extern "C" fn mock_unsubscribe(
         route: *mut LogosRouteHandle,
-        _: LogosSubscriptionId,
+        id: LogosSubscriptionId,
     ) -> LogosResult {
         // SAFETY: a test's handle.
-        unsafe { mock(route).during(pause) };
+        let m = unsafe { mock(route) };
+        m.during(pause);
+        m.unsubscribed.lock().unwrap().push(id);
         LogosResult::OK
     }
 
@@ -2103,7 +2122,9 @@ mod tests {
             overlaps: AtomicUsize::new(0),
             operations: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
-            early_event: AtomicBool::new(false),
+            early_events: AtomicUsize::new(0),
+            zero_ids: AtomicBool::new(false),
+            unsubscribed: Mutex::default(),
             in_call: Box::new(in_call),
         }));
         let handle = LogosRouteHandle {
@@ -2237,10 +2258,11 @@ mod tests {
         assert_eq!(f.code(), ErrorCode::Module);
         assert_eq!(m.operations.load(Ordering::SeqCst), 0, "subscribed without a worker");
 
-        m.early_event.store(true, Ordering::SeqCst);
+        m.early_events.store(1, Ordering::SeqCst);
         let (tx, rx) = std::sync::mpsc::channel();
+        // SAFETY: the subscription outlives its handler.
         let on_event: EventCallback =
-            Box::new(move |_| tx.send(ACTIVE_SUB_ID.with(Cell::get)).unwrap());
+            Box::new(move |_| tx.send(unsafe { &*ACTIVE_SUB.with(Cell::get) }.id()).unwrap());
         let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
         assert_eq!(rx.recv_timeout(HUNG), Ok(sub.id()));
     }
@@ -2283,6 +2305,133 @@ mod tests {
         assert_eq!(other.unsubscribe(), Ok(()));
         assert_eq!(m.operations.load(Ordering::SeqCst), 4);
         subs.lock().unwrap().clear();
+    }
+
+    /// [SPEC INTERFACE §2.5] `subscribe` writes "an identifier scoped to that route": 0 is one, and
+    /// another subscription may have an equal one.
+    #[test]
+    fn a_subscription_identifier_may_be_zero() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let zero_route = || {
+            let t = tx.clone();
+            let on_end: RouteEndCallback = Box::new(move |_| t.send(None).unwrap());
+            let (handle, m) = mock_handle(|| {});
+            m.zero_ids.store(true, Ordering::SeqCst);
+            (new_route(handle, Some(on_end)), m)
+        };
+        let (route, m) = zero_route();
+        let unsubscribed = || m.unsubscribed.lock().unwrap().len();
+        let ends = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let on_end: SubscriptionEndCallback = Box::new(move |code| tx.send(code).unwrap());
+            (Some(on_end), rx)
+        };
+
+        // It delivers, and is unsubscribed.
+        let t = tx.clone();
+        let on_event: EventCallback = Box::new(move |bytes| t.send(Some(bytes)).unwrap());
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        assert_eq!(sub.id(), 0);
+        sub.inner.push_event(vec![0xA0]);
+        assert_eq!(rx.recv_timeout(HUNG), Ok(Some(vec![0xA0])));
+        assert_eq!(sub.unsubscribe(), Ok(()));
+        assert_eq!(unsubscribed(), 1, "unsubscribed at the Runtime");
+
+        // It reports its end.
+        let (on_end, ended) = ends();
+        let sub = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), on_end).unwrap();
+        let st = RouteCbState { route_id: route.inner.id, inner: Arc::downgrade(&route.inner) };
+        let user_data = (&raw const st).cast_mut().cast::<c_void>();
+        // SAFETY: the call's user data is `st`.
+        unsafe { route_sub_end_trampoline(0, ErrorCode::Transport.raw(), user_data) };
+        assert_eq!(ended.recv_timeout(HUNG), Ok(ErrorCode::Transport));
+        assert_eq!(sub.unsubscribe(), Ok(()));
+        assert_eq!(unsubscribed(), 2);
+
+        // Its own handler ends it, and no other subscription with that identifier on the route.
+        let cell: Arc<Mutex<Vec<Subscription>>> = Arc::default();
+        let (answers_tx, answers) = std::sync::mpsc::channel();
+        let c = Arc::clone(&cell);
+        let on_event: EventCallback = Box::new(move |_| {
+            let subs = c.lock().unwrap().clone();
+            let codes = subs.iter().map(|s| s.unsubscribe().map_err(|f| f.code()));
+            answers_tx.send(codes.collect::<Vec<_>>()).unwrap();
+        });
+        let own = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        let same = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None).unwrap();
+        cell.lock().unwrap().extend([same.clone(), own.clone()]);
+        own.inner.push_event(vec![0xA0]);
+        let refused = Err(ErrorCode::NotReady);
+        assert_eq!(answers.recv_timeout(HUNG), Ok(vec![refused, Ok(())]));
+        assert_eq!(unsubscribed(), 3);
+        cell.lock().unwrap().clear();
+        assert_eq!(same.unsubscribe(), Ok(()));
+        assert_eq!(unsubscribed(), 4);
+
+        // For a handler of another route's it is no handler of its own either: it waits for the
+        // handler that runs.
+        let (other_route, o) = zero_route();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let on_event: EventCallback = Box::new(move |_| {
+            entered_tx.send(()).unwrap();
+            gate.lock().unwrap().recv_timeout(HUNG).unwrap();
+        });
+        let other = other_route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        other.inner.push_event(vec![0xA0]);
+        entered.recv_timeout(HUNG).unwrap();
+        let (codes_tx, codes) = std::sync::mpsc::channel();
+        let s = other.clone();
+        let on_event: EventCallback =
+            Box::new(move |_| codes_tx.send(s.unsubscribe().map_err(|f| f.code())).unwrap());
+        let from = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        from.inner.push_event(vec![0xA0]);
+        assert!(codes.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "did not wait");
+        gate_tx.send(()).unwrap();
+        assert_eq!(codes.recv_timeout(HUNG), Ok(Ok(())));
+        assert_eq!(*o.unsubscribed.lock().unwrap(), [0]);
+        assert_eq!(from.unsubscribe(), Ok(()));
+        assert_eq!(unsubscribed(), 5);
+
+        // It is unsubscribed past its bound.
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let on_event: EventCallback =
+            Box::new(move |_| gate.lock().unwrap().recv_timeout(HUNG).unwrap());
+        let (on_end, ended) = ends();
+        let sub = route.subscribe_raw_bounded(c"a.b_event", 1, on_event, on_end).unwrap();
+        for _ in 0..3 {
+            sub.inner.push_event(vec![0xA0]);
+        }
+        for _ in 0..2 {
+            let _ = gate_tx.send(());
+        }
+        assert_eq!(ended.recv_timeout(HUNG), Ok(ErrorCode::Module));
+        assert_eq!(unsubscribed(), 6, "unsubscribed past its bound");
+        assert_eq!(*m.unsubscribed.lock().unwrap(), [0; 6]);
+    }
+
+    /// [G339] A subscription that passes its bound before `subscribe` has returned is ended, and
+    /// unsubscribed at the Runtime, as one that passes it later.
+    #[test]
+    fn a_bound_passed_inside_subscribe_unsubscribes() {
+        for zero_ids in [false, true] {
+            let (route, m) = mock_route(|| {});
+            m.zero_ids.store(zero_ids, Ordering::SeqCst);
+            m.early_events.store(3, Ordering::SeqCst);
+            let seen = Arc::new(AtomicUsize::new(0));
+            let s = Arc::clone(&seen);
+            let on_event: EventCallback = Box::new(move |_| {
+                s.fetch_add(1, Ordering::SeqCst);
+            });
+            let (tx, ended) = std::sync::mpsc::channel();
+            let on_end: SubscriptionEndCallback = Box::new(move |code| tx.send(code).unwrap());
+            let sub = route.subscribe_raw_bounded(c"a.b_event", 1, on_event, Some(on_end)).unwrap();
+            assert_eq!(ended.recv_timeout(HUNG), Ok(ErrorCode::Module));
+            assert_eq!(seen.load(Ordering::SeqCst), 1, "what the bound admitted");
+            assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id()]);
+        }
     }
 
     // A Runtime Control binding that materializes one route, after it ran its state.
