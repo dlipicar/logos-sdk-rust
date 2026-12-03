@@ -242,6 +242,8 @@ impl Invocation {
         while g.active > 0 {
             g = self.inner.uses_ended.wait(g).unwrap_or_else(|p| p.into_inner());
         }
+        drop(g);
+        self.clear_cancel_hook();
     }
 
     /// Begins a use of the Runtime, which destroy waits for; `None` once destroy has ended them.
@@ -304,31 +306,31 @@ impl Invocation {
 
     /// Registers a one-shot hook to run immediately if `request_cancel` arrives (used by lanes to
     /// remove queued jobs and answer `CANCELLED`). A panic in it fails the instance.
+    ///
+    /// On an invocation that is cancelled or answered already it is dropped: the caller checks
+    /// [`is_cancelled`](Self::is_cancelled). Once the invocation is answered, an unused one is.
     pub fn set_cancel_hook(&self, hook: CancelHook) {
-        let already = {
-            let mut g = match self.inner.cancel_state.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            if self.inner.cancelled.load(Ordering::SeqCst) {
-                true
-            } else {
-                g.cancel_hook = Some(hook);
-                false
-            }
-        };
-        if already {
-            // Note: if already cancelled before setting the hook, caller checks `is_cancelled`.
-        }
-    }
-
-    /// Clears a previously installed cancel hook (e.g. once a lane worker starts running the job).
-    pub fn clear_cancel_hook(&self) {
         let mut g = match self.inner.cancel_state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        g.cancel_hook = None;
+        let over = self.inner.cancelled.load(Ordering::SeqCst)
+            || self.inner.completed.load(Ordering::SeqCst);
+        let unused = if over { Some(hook) } else { g.cancel_hook.replace(hook) };
+        drop(g);
+        drop(unused);
+    }
+
+    /// Clears a previously installed cancel hook (e.g. once a lane worker starts running the job).
+    pub fn clear_cancel_hook(&self) {
+        let hook = {
+            let mut g = match self.inner.cancel_state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.cancel_hook.take()
+        };
+        panic::drop_quietly(hook);
     }
 
     fn wake_all(&self, wakers: Vec<Waker>) {
@@ -593,6 +595,8 @@ impl Invocation {
         if release_now {
             self.release_execution();
         }
+        // No cancellation comes any more, and the hook may hold the invocation, which would keep both.
+        self.clear_cancel_hook();
     }
 
     /// `execution_release`: called once, after `complete` and the last use of the context.

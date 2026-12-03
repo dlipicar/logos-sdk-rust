@@ -178,6 +178,20 @@ impl Probe {
                 Forever(rt).await;
                 unreachable!()
             }
+            // The hook answers the call, so it holds it.
+            "cancel_hook" | "late_cancel_hook" => {
+                let state = Arc::new(());
+                *rt.lent.lock().unwrap() = Some(Box::new(Arc::clone(&state)));
+                if method == "late_cancel_hook" {
+                    inv.complete_err(Failure::bare(ErrorCode::NotReady));
+                }
+                let i = inv.clone();
+                inv.set_cancel_hook(Box::new(move || {
+                    i.complete_err(Failure::bare(ErrorCode::Cancelled));
+                    drop(state);
+                }));
+                Ok(vec![0xA0])
+            }
             "waker_panic" => {
                 for waker in [ProbeWaker::Panics, ProbeWaker::Counts(rt)] {
                     let waker = Waker::from(Arc::new(waker));
@@ -467,6 +481,26 @@ fn a_context_is_not_used_after_its_call() {
     assert_eq!(within(&held, "the call"), (ErrorCode::Module, FAILED_MESSAGE.to_owned()));
     inst.runtime.wait_for_waiting(2);
     assert_eq!(inst.runtime.late_context_uses.load(Ordering::SeqCst), 0);
+}
+
+/// A call that was answered is not cancelled any more. Its cancel hook, which may hold the invocation to answer
+/// it, goes with the answer.
+#[test]
+fn an_answered_call_frees_its_cancel_hook() {
+    for method in [c"cancel_hook", c"late_cancel_hook"] {
+        for deferred in [true, false] {
+            let inst = ProbeInstance::new(&BINDING);
+            let runtime = inst.runtime;
+            if deferred {
+                within(&inst.submit(method).0, "the answer");
+            } else {
+                inst.dispatch(method.to_str().unwrap());
+            }
+            drop(inst);
+            let state: Arc<()> = runtime.lent();
+            assert_eq!(Arc::strong_count(&state), 1, "{method:?}, deferred: {deferred}");
+        }
+    }
 }
 
 /// [SPEC INTERFACE §2.9.2] A deferred invocation's ownership is released once no thread of the
