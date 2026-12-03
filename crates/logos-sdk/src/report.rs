@@ -23,7 +23,9 @@ use crate::cbor;
 use crate::failure::{ErrorCode, Failure};
 use crate::panic;
 use crate::runtime_control::logos::runtime_control::{Reason, ReportFailureRequest};
-use crate::service::{CompletionGuard, ServiceThread, is_in_completion, is_in_rc_end_callback};
+use crate::service::{
+    CompletionGuard, InOperation, ServiceThread, is_in_completion, is_in_rc_end_callback,
+};
 use crate::threads::Worker;
 use crate::typed::{BoundedText, Encode};
 use std::collections::HashMap;
@@ -296,6 +298,8 @@ struct Calls {
     swept: bool,
     #[cfg(test)]
     waiting: usize,
+    #[cfg(test)]
+    waiting_releases: usize,
 }
 
 impl std::fmt::Debug for ReleaseSet {
@@ -338,6 +342,7 @@ impl ReleaseSet {
     pub(crate) fn submit_id(&self, id: u64) {
         let slot = self.lock().live.get(&id).cloned();
         if let Some(s) = slot {
+            let _inside = InOperation::enter();
             s.submit();
         }
     }
@@ -345,12 +350,14 @@ impl ReleaseSet {
     pub(crate) fn cancel_id(&self, id: u64) {
         let slot = self.lock().live.get(&id).cloned();
         if let Some(s) = slot {
+            let _inside = InOperation::enter();
             s.cancel();
         }
     }
 
-    /// Takes entry `id` out of the set under lock and releases it outside the lock (Fable S7).
-    pub fn release_id(&self, id: u64) {
+    /// Takes entry `id` out of the set under lock and releases it outside the lock (Fable S7). Answers false
+    /// where that has begun already: see [`wait_for_release`](Self::wait_for_release).
+    pub fn release_id(&self, id: u64) -> bool {
         let slot = {
             let mut g = self.lock();
             let slot = g.live.remove(&id);
@@ -359,13 +366,32 @@ impl ReleaseSet {
             }
             slot
         };
-        if let Some(s) = slot {
-            self.release_taken(id, &s);
+        if let Some(s) = &slot {
+            self.release_taken(id, s);
+        }
+        slot.is_some()
+    }
+
+    /// Waits for the end of the release of `id` that began before this thread's, and so for the call's completion
+    /// [SPEC INTERFACE l.2041, l.2045]. Not for a thread that a release or a close may be waiting for.
+    pub(crate) fn wait_for_release(&self, id: u64) {
+        let mut g = self.lock();
+        #[cfg(test)]
+        {
+            g.waiting_releases += 1;
+        }
+        while g.releasing.iter().any(|(i, _)| *i == id) {
+            g = self.changed.wait(g).unwrap_or_else(|p| p.into_inner());
+        }
+        #[cfg(test)]
+        {
+            g.waiting_releases -= 1;
         }
     }
 
     /// Releases a call that is in `releasing` for this thread.
     fn release_taken(&self, id: u64, slot: &PinnedCallSlot) {
+        let _inside = InOperation::enter();
         let callback = slot.release_once();
         self.lock().releasing.retain(|(i, _)| *i != id);
         self.changed.notify_all();
@@ -428,6 +454,12 @@ impl ReleaseSet {
     #[cfg(test)]
     pub(crate) fn waiting_sweeps(&self) -> usize {
         self.lock().waiting
+    }
+
+    /// The releases that wait for another thread's.
+    #[cfg(test)]
+    pub(crate) fn waiting_releases(&self) -> usize {
+        self.lock().waiting_releases
     }
 
     /// Number of currently tracked prepared calls (for tests).

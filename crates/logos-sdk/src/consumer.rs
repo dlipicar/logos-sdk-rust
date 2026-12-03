@@ -26,8 +26,8 @@ use crate::runtime_control::logos::runtime_control::{
 };
 use crate::schema;
 use crate::service::{
-    CompletionGuard, Marks, ServiceThread, is_in_any_completion, is_in_completion,
-    is_in_rc_end_callback,
+    CompletionGuard, InOperation, Marks, ServiceThread, is_in_any_completion, is_in_any_operation,
+    is_in_completion, is_in_rc_end_callback,
 };
 use crate::threads::{self, Worker};
 use crate::typed::{self, BoundedText, Typed};
@@ -251,20 +251,31 @@ impl PreparedCall {
     ///
     /// If called from inside the call's own completion callback (Case 1), hands the release off
     /// to the instance's module/service thread so it never deadlocks on IF l.2043.
+    ///
+    /// Anywhere else the call's completion callback has returned when this returns, also where another thread's
+    /// release or a close came first (IF l.2041, l.2045). Only where somebody may be waiting for this thread, it
+    /// does not wait for that one: inside another call's completion, a route's handler, or an operation that
+    /// re-entered the module.
     pub fn release(&self) {
-        if self.inner.released.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let id = self.inner.call_id;
+        let again = self.inner.released.swap(true, Ordering::SeqCst);
+        let (id, releases) = (self.inner.call_id, &self.inner.releases);
         if is_in_completion(id) {
-            let rels = Arc::clone(&self.inner.releases);
-            let _ = (self.inner.handoff)(Box::new(move || {
-                rels.release_id(id);
-            }));
-        } else {
-            self.inner.releases.release_id(id);
+            if !again {
+                let releases = Arc::clone(releases);
+                let _ = (self.inner.handoff)(Box::new(move || {
+                    releases.release_id(id);
+                }));
+            }
+        } else if !releases.release_id(id) && !may_be_waited_for() {
+            releases.wait_for_release(id);
         }
     }
+}
+
+/// Whether a release, a close or `destroy` may be waiting for this thread, of whatever set or instance: the
+/// completion that a release waits for may close another set.
+fn may_be_waited_for() -> bool {
+    ACTIVE_ROUTES.with(Marks::any) || is_in_any_completion() || is_in_any_operation()
 }
 
 impl Drop for PreparedCall {
@@ -997,6 +1008,7 @@ impl RouteInner {
             g.thread = Some(me);
         }
         let _operation = OperationGuard { route: self, _binding: None };
+        let _inside = InOperation::enter();
         // Every subscription's handlers return before the route handle's release (IF §2.5), which ends the
         // subscription at the Runtime (IF l.1961), whatever became of an unsubscription.
         let subs: Vec<Arc<SubShared>> = {
@@ -3306,6 +3318,8 @@ mod tests {
         released: AtomicUsize,
         /// What a release runs before it returns.
         in_release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// What a submission or a cancellation does, outside the completion.
+        in_operation: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     // SAFETY: the callbacks' user data is a `CompletionBox`, which may go to any thread.
@@ -3337,6 +3351,13 @@ mod tests {
             *self.completing.lock().unwrap() = false;
             self.completed.notify_all();
         }
+
+        fn operate(&self) {
+            let operation = self.in_operation.lock().unwrap().take();
+            if let Some(f) = operation {
+                f();
+            }
+        }
     }
 
     unsafe fn mock_call_state(call: *mut LogosAsyncCall) -> &'static MockCall {
@@ -3352,11 +3373,15 @@ mod tests {
         if c.inline.load(Ordering::SeqCst) {
             c.complete();
         }
+        c.operate();
         (0..20).for_each(|_| std::thread::yield_now());
         c.in_submit.store(false, Ordering::SeqCst);
     }
 
-    unsafe extern "C" fn mock_cancel(_: *mut LogosAsyncCall) {}
+    unsafe extern "C" fn mock_cancel(call: *mut LogosAsyncCall) {
+        // SAFETY: a test's call.
+        unsafe { mock_call_state(call) }.operate();
+    }
 
     unsafe extern "C" fn mock_release_call(call: *mut LogosAsyncCall) {
         // SAFETY: a test's call.
@@ -3609,6 +3634,176 @@ mod tests {
         let release = on_a_thread(|| drop(call));
         assert_eq!(release.recv_timeout(HUNG), Ok(()), "it waited for its own thread");
         assert_eq!(m.released.load(Ordering::SeqCst), 1);
+    }
+
+    /// [SPEC INTERFACE l.2041, l.2045] When a release returns, the call's completion has, whoever was first: the
+    /// set's close, another thread's release of the same handle, or one that the completion handed off.
+    #[test]
+    fn a_release_waits_for_the_one_on_another_thread() {
+        for (first, drops) in [
+            ("a close", false),
+            ("a close", true),
+            ("a release", false),
+            ("a handed-off release", false),
+            ("a handed-off release", true),
+        ] {
+            let (set, _route, _) = leaked_set();
+            let own = Arc::new(std::sync::OnceLock::<Weak<PreparedCall>>::new());
+            let completed = Arc::<AtomicBool>::default();
+            let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+            let (o, done) = (Arc::clone(&own), Arc::clone(&completed));
+            let (call, c) = mock_prepare_on(set, move |_| {
+                if first == "a handed-off release" {
+                    o.get().unwrap().upgrade().unwrap().release();
+                }
+                let _ = gate.recv_timeout(HUNG);
+                done.store(true, Ordering::SeqCst);
+            });
+            let call = Arc::new(call);
+            own.set(Arc::downgrade(&call)).unwrap();
+            call.submit();
+            let completion = on_a_thread(|| c.complete());
+            until("no completion", || *c.completing.lock().unwrap());
+            let released = match first {
+                "a close" => on_a_thread(|| set.close()),
+                "a release" => {
+                    let call = Arc::clone(&call);
+                    on_a_thread(move || call.release())
+                }
+                _ => on_a_thread(|| ()),
+            };
+            until("no first release", || c.releases_begun.load(Ordering::SeqCst) == 1);
+            let second = on_a_thread(move || {
+                match drops {
+                    true => drop(Arc::into_inner(call).unwrap()),
+                    false => call.release(),
+                }
+                completed.load(Ordering::SeqCst)
+            });
+            let returned = loop {
+                match second.try_recv() {
+                    Ok(completed) => break Some(completed),
+                    Err(_) if set.core.releases.waiting_releases() > 0 => break None,
+                    Err(_) => std::thread::yield_now(),
+                }
+            };
+            assert_eq!(returned, None, "{first}, drops {drops}: it returned in the completion");
+            drop(gate_tx);
+            assert_eq!(second.recv_timeout(HUNG), Ok(true), "{first}");
+            assert_eq!(completion.recv_timeout(HUNG), Ok(()));
+            assert_eq!(released.recv_timeout(HUNG), Ok(()));
+            assert_eq!(c.releases_begun.load(Ordering::SeqCst), 1, "{first}");
+        }
+    }
+
+    /// It does not inside a completion, a `submit`, a `cancel` or a release of a call that the first one is about
+    /// to release too. A sweep takes every call before it releases one, and begins with any: so each of the two
+    /// calls releases both inside its own.
+    #[test]
+    fn a_release_does_not_wait_for_a_sweep_that_waits_for_it() {
+        for place in ["completion", "submit", "cancel", "release"] {
+            let (set, _route, _) = leaked_set();
+            let calls = Arc::new(std::sync::OnceLock::<[PreparedCall; 2]>::new());
+            let entered = Arc::<AtomicUsize>::default();
+            let releases_both = || {
+                let (calls, entered) = (Arc::clone(&calls), Arc::clone(&entered));
+                move || {
+                    entered.fetch_add(1, Ordering::SeqCst);
+                    until("no sweep", || set.core.releases.is_empty());
+                    calls.get().unwrap().iter().for_each(PreparedCall::release);
+                }
+            };
+            let [a, b] = [0, 1].map(|_| {
+                let f = releases_both();
+                if place == "completion" {
+                    return mock_prepare_on(set, move |_| f());
+                }
+                let (call, c) = mock_prepare_on(set, |_| {});
+                let hook = if place == "release" { &c.in_release } else { &c.in_operation };
+                *hook.lock().unwrap() = Some(Box::new(f));
+                (call, c)
+            });
+            calls.set([a.0, b.0]).unwrap();
+            let threads = [a.1, b.1].into_iter().enumerate().map(|(i, c)| {
+                let calls = Arc::clone(&calls);
+                on_a_thread(move || {
+                    let call = &calls.get().unwrap()[i];
+                    match place {
+                        "completion" => {
+                            call.submit();
+                            c.complete();
+                        }
+                        "submit" => call.submit(),
+                        "cancel" => call.cancel(),
+                        _ => {}
+                    }
+                })
+            });
+            let threads: Vec<_> = threads.collect();
+            until("not inside", || place == "release" || entered.load(Ordering::SeqCst) == 2);
+            let closed = on_a_thread(|| set.close());
+            assert_eq!(
+                closed.recv_timeout(HUNG),
+                Ok(()),
+                "a release in a {place} waited for the close"
+            );
+            threads.iter().for_each(|t| t.recv_timeout(HUNG).unwrap());
+            assert_eq!(entered.load(Ordering::SeqCst), 2, "{place}");
+            assert_eq!([a.1, b.1].map(|c| c.released.load(Ordering::SeqCst)), [1, 1], "{place}");
+        }
+    }
+
+    /// Nor inside a handler of a route, an operation on one, or a service thread's work, that a close of their set
+    /// waits for: the call's completion may be what closes it.
+    #[test]
+    fn a_release_does_not_wait_where_a_close_waits_for_it() {
+        for place in ["handler", "operation", "route's release", "service thread"] {
+            let inside = Arc::new(std::sync::OnceLock::<Box<dyn Fn() + Send + Sync>>::new());
+            let i = Arc::clone(&inside);
+            let (set, route, m) = owned_set_with(move || i.get().unwrap()());
+            let set: &'static RouteSet = Box::leak(Box::new(set));
+            let (other, _other_route, _) = leaked_set();
+            let (entered_tx, entered) = std::sync::mpsc::channel();
+            let (closes_tx, closes) = std::sync::mpsc::channel::<()>();
+            let (call, c) = mock_prepare_on(other, move |_| {
+                closes_tx.send(()).unwrap();
+                set.close();
+            });
+            let call = Arc::new(call);
+            let (own, closes) = (Arc::clone(&call), Mutex::new(closes));
+            let releases = move || {
+                entered_tx.send(()).unwrap();
+                closes.lock().unwrap().recv_timeout(HUNG).unwrap();
+                until("no close", || set.core.is_closed());
+                own.release();
+            };
+            inside.set(Box::new(releases)).ok().unwrap();
+            let i = Arc::clone(&inside);
+            match place {
+                "handler" => {
+                    let on_event: EventCallback = Box::new(move |_| i.get().unwrap()());
+                    let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+                    sub.inner.push_event(vec![0xA0]);
+                    std::mem::forget(sub);
+                }
+                "operation" => {
+                    std::thread::spawn(move || route.call_raw("ping", &[0xA0]).map(drop));
+                }
+                "route's release" => {
+                    *m.in_release.lock().unwrap() = Some(Box::new(move || i.get().unwrap()()));
+                    std::thread::spawn(move || route.release());
+                }
+                _ => assert!(set.core.service.post(Box::new(move || i.get().unwrap()())).is_ok()),
+            }
+            entered.recv_timeout(HUNG).unwrap();
+            call.submit();
+            *c.completing.lock().unwrap() = true;
+            let first = on_a_thread(move || call.release());
+            until("no first release", || c.releases_begun.load(Ordering::SeqCst) == 1);
+            let completed = on_a_thread(|| c.complete());
+            assert_eq!(completed.recv_timeout(HUNG), Ok(()), "a release in a {place} waited");
+            assert_eq!(first.recv_timeout(HUNG), Ok(()), "{place}");
+        }
     }
 
     /// [SPEC INTERFACE l.2005, l.1956-1961] A prepare that the close meets in progress, a detached lane's job's

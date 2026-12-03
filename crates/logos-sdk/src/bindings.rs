@@ -7,8 +7,7 @@
 use crate::consumer::SetCore;
 use crate::failure::{ErrorCode, Failure};
 use crate::report::ReleaseSet;
-use crate::service::ServiceThread;
-use std::marker::PhantomData;
+use crate::service::{InOperation, ServiceThread};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::ThreadId;
 
@@ -38,7 +37,7 @@ struct State {
 
 /// One use, over when dropped. It is not `Send`, for it must be dropped on the thread that began it, whose entry
 /// it takes out.
-pub(crate) struct BindingUse<'a>(&'a Bindings, PhantomData<*const ()>);
+pub(crate) struct BindingUse<'a>(&'a Bindings, InOperation);
 
 impl Drop for BindingUse<'_> {
     fn drop(&mut self) {
@@ -76,7 +75,7 @@ impl Bindings {
             return Err(Failure::new(ErrorCode::NotReady, "module instance is being destroyed"));
         }
         g.uses.push(std::thread::current().id());
-        Ok(BindingUse(self, PhantomData))
+        Ok(BindingUse(self, InOperation::enter()))
     }
 
     /// Whether this thread is inside a use, whose end destroy or a close may be waiting for.

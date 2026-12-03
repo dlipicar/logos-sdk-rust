@@ -7,6 +7,7 @@
 use crate::panic;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{JoinHandle, ThreadId};
@@ -48,6 +49,11 @@ thread_local! {
     /// here (IF l.2043).
     static ACTIVE_COMPLETIONS: Marks = const { Marks::new() };
 
+    /// How many operations this thread is inside that a release, a close or destroy may be waiting for, apart
+    /// from the callbacks: uses of a binding, releases of a route, the `submit`, `cancel` and release of a
+    /// prepared call, and a service thread's work.
+    static OPERATION_DEPTH: Cell<usize> = const { Cell::new(0) };
+
     /// Nesting depth of Runtime Control subscription-end callbacks on this thread. While > 0,
     /// `report_failure` must be deferred to the service thread (IF l.1480; Fable S10).
     static RC_END_CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -81,6 +87,28 @@ pub fn is_in_completion(id: u64) -> bool {
 /// Whether the current thread is inside any prepared call's completion callback.
 pub(crate) fn is_in_any_completion() -> bool {
     ACTIVE_COMPLETIONS.with(Marks::any)
+}
+
+/// Marks the current thread as inside one of the operations that a release, a close or destroy may be waiting
+/// for, until dropped, which is on this thread.
+pub(crate) struct InOperation(PhantomData<*const ()>);
+
+impl InOperation {
+    pub(crate) fn enter() -> Self {
+        OPERATION_DEPTH.with(|c| c.set(c.get() + 1));
+        InOperation(PhantomData)
+    }
+}
+
+impl Drop for InOperation {
+    fn drop(&mut self) {
+        OPERATION_DEPTH.with(|c| c.set(c.get() - 1));
+    }
+}
+
+/// Whether the current thread is inside any such operation.
+pub(crate) fn is_in_any_operation() -> bool {
+    OPERATION_DEPTH.with(|c| c.get() > 0)
 }
 
 /// Marks the current thread as inside a Runtime Control end callback, until dropped (Fable S10).
@@ -226,6 +254,7 @@ impl ServiceThread {
 
 fn service_loop(shared: Arc<(Mutex<QueueState>, Condvar)>) {
     panic::guard_thread();
+    let _inside = InOperation::enter();
     let (lock, cv) = &*shared;
     loop {
         let next = {
