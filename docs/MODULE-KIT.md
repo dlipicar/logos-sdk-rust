@@ -71,7 +71,10 @@ via `services.add_lane(LaneConfig { ... })?`. It starts all of the lane's worker
 follows:
 - Configure `workers`, `queue_bound`, `on_full` (`FullQueuePolicy::Wait` or `Refuse`), and
   `on_destroy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception for
-  libraries that cannot stop and run in their own process).
+  libraries that cannot stop and run in their own process). `destroy` waits for the call into the Runtime
+  that a detached job is in, refuses every later one with `NOT_READY`, and ends its wait for a prepared
+  call's outcome with `CANCELLED`. Let it make no synchronous `call_*` that may take long: nothing can cancel
+  that, so `destroy` waits for the provider.
 - On a `Wait` lane, backpressure blocks the submitting thread (which on a direct route is the
   consumer's thread).
 - Blocking handlers **should periodically check `inv.is_cancelled()`** so Runtime drains finish
@@ -89,7 +92,10 @@ Before `_MODULE_destroy` returns, confined mode executes:
 4. Drain queued events and join the publisher thread, close the post gate and drop the remaining
    suspended tasks.
 5. Drop the module value (`Drop`) on the module thread, as the last of your code to run. Then join the
-   module thread and the service thread, and release the SDK's remaining prepared calls.
+   module thread and the service thread, end the uses of the Runtime's bindings (IF l.1956-1962), close
+   every `RouteSet` that is still open, whose handlers are waited for, and release the SDK's remaining
+   prepared calls. The raw pointer of `services.runtime_control()` is not counted as a use: it is null from
+   here on, and `destroy` does not wait for what you do with it.
 
 **Limit:** G609 puts the releases and the SDK's threads before the module's drop. Here they come after it,
 because what your `Drop` gives back is handed to the service thread. So a completion handler of a prepared
@@ -98,8 +104,8 @@ nothing that `Drop` takes down, or drop the call in `destroy`.
 
 Shared mode has no module thread, lanes or deferred invocations of its own, and its
 `destroy(self)` takes the module, so steps 2 and 5 are one: the author's `destroy` and `Drop` run
-first, while handed-off releases still run, then the service thread is joined and the remaining
-prepared calls are released. Stop your own threads in `destroy`.
+first, while handed-off releases still run, then the rest of step 5 follows. Stop your own threads in
+`destroy`. One that goes on is treated as a detached job is.
 
 ## 6. Panic Policy & Process Placement (Q4(a))
 
@@ -185,12 +191,20 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   - In a route's end handler, which runs inside the Runtime's callback, it is undefined: the Runtime's release
     waits for active callbacks, and may wait for this one forever.
   - In a completion handler of one of the set's own calls it is refused: one line on standard error says so,
-    nothing has changed, and a later `close()` from outside does it all [IMPL]. The last reference dropped there
-    leaves the close to a thread of its own, which nobody waits for, your `destroy` included.
+    nothing has changed, and a later `close()` from outside does it all [IMPL]. When the last reference is dropped
+    there, one line says so, and the set stays open until `destroy` closes it.
+  - On the set's service thread, which runs the releases that handlers hand off, a first close ends the process
+    with one line on standard error. The way there is a value that such a release frees and that holds the last
+    reference.
 - **Every `close()` waits** for the set's handlers and completions, and a later one for the first one's end. So
   call none while you hold a lock that a handler or a completion takes, nor inside a provider handler that a
-  synchronous call on one of the set's routes waits for. A later `close()` inside a handler or a completion, or
-  on the first one's own thread, returns at once, because the first may wait for it.
+  synchronous call on one of the set's routes waits for. A later `close()` inside a handler, a completion or an
+  operation that re-entered your module, or on the first one's own thread, returns at once, because the first
+  may wait for it.
+- **`destroy` closes every set that is still open**, and waits for the handlers that closed or dropped theirs. Do
+  not count on it: its handlers then run after your `destroy` and your `Drop`.
+- A close ends the set's preparations too: it waits for those on other threads, and a call prepared meanwhile is
+  released unsubmitted and refused with `NOT_READY`.
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
   drains queued events and ends the subscription with `MODULE_ERROR`.
 - A successful unsubscription discards the events that are still queued (IF l.1408): no handler of that
