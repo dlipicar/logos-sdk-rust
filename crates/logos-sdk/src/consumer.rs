@@ -2650,7 +2650,11 @@ mod tests {
             sub.inner.queue.lock().unwrap().events.extend(vec![vec![0xA0]; 3]);
             sub.inner.cv.notify_all();
             entered.recv_timeout(HUNG).unwrap();
-            if !own {
+            if own {
+                // No release before the worker has ended by itself: one would empty the queue.
+                let worker = sub.inner.worker.lock().unwrap().take().unwrap();
+                worker.join().unwrap();
+            } else {
                 let s = sub.clone();
                 let unsubscribes = std::thread::spawn(move || s.unsubscribe());
                 while !sub.inner.queue.lock().unwrap().closed {
@@ -2659,11 +2663,10 @@ mod tests {
                 drop(gate_tx);
                 assert_eq!(unsubscribes.join().unwrap(), Ok(()));
             }
-            // Its worker has ended when the release returns.
-            route.release();
-            cell.lock().unwrap().take();
             assert_eq!(entered.try_iter().count(), 0, "a handler began after the unsubscription");
             assert_eq!(*m.unsubscribed.lock().unwrap(), [sub.id()]);
+            cell.lock().unwrap().take();
+            route.release();
         }
     }
 
