@@ -24,7 +24,9 @@ use crate::runtime_control::logos::runtime_control::{
     RouteRecord, RouteState,
 };
 use crate::schema;
-use crate::service::{CompletionGuard, ServiceThread, is_in_completion, is_in_rc_end_callback};
+use crate::service::{
+    CompletionGuard, ServiceThread, is_in_any_completion, is_in_completion, is_in_rc_end_callback,
+};
 use crate::threads;
 use crate::typed::{self, BoundedText, Typed};
 use crate::wipe::{Sensitive, Wipe};
@@ -1502,7 +1504,29 @@ pub struct RouteSet {
     fail: Arc<FailState>,
     routes: Mutex<Vec<Route>>,
     sub_cbs_all: Mutex<Vec<Arc<Mutex<Vec<usize>>>>>,
-    closed: AtomicBool,
+    closing: Mutex<Closing>,
+    closing_done: Condvar,
+}
+
+/// How far a route set's close is.
+#[derive(Default)]
+struct Closing {
+    /// The thread of the first close, once that has begun.
+    closer: Option<ThreadId>,
+    /// The first close is over.
+    done: bool,
+    #[cfg(test)]
+    waiting: usize,
+}
+
+/// The first close, over when dropped: whoever waits for it goes on whatever became of it.
+struct FirstClose<'a>(&'a RouteSet);
+
+impl Drop for FirstClose<'_> {
+    fn drop(&mut self) {
+        self.0.lock_closing().done = true;
+        self.0.closing_done.notify_all();
+    }
 }
 
 impl std::fmt::Debug for RouteSet {
@@ -1520,16 +1544,7 @@ impl RouteSet {
         let service = Arc::new(ServiceThread::new("routeset"));
         let svc_ho = Arc::clone(&service);
         let handoff: HandoffFn = Arc::new(move |t| svc_ho.post(t).is_ok());
-        Ok(RouteSet {
-            rc_addr: rc as usize,
-            releases: Arc::new(ReleaseSet::new()),
-            service,
-            handoff,
-            fail: services.fail_state(),
-            routes: Mutex::new(Vec::new()),
-            sub_cbs_all: Mutex::new(Vec::new()),
-            closed: AtomicBool::new(false),
-        })
+        Ok(Self::with(rc, service, handoff, services.fail_state()))
     }
 
     /// Creates a `RouteSet` over a confined-mode module's [`ConfinedServices`].
@@ -1548,16 +1563,50 @@ impl RouteSet {
                 false
             }
         });
-        Ok(RouteSet {
+        Ok(Self::with(rc, service, handoff, Arc::clone(services.fail_state())))
+    }
+
+    fn with(
+        rc: *const LogosRuntimeControlBinding,
+        service: Arc<ServiceThread>,
+        handoff: HandoffFn,
+        fail: Arc<FailState>,
+    ) -> Self {
+        RouteSet {
             rc_addr: rc as usize,
             releases: Arc::new(ReleaseSet::new()),
             service,
             handoff,
-            fail: Arc::clone(services.fail_state()),
-            routes: Mutex::new(Vec::new()),
-            sub_cbs_all: Mutex::new(Vec::new()),
-            closed: AtomicBool::new(false),
-        })
+            fail,
+            routes: Mutex::default(),
+            sub_cbs_all: Mutex::default(),
+            closing: Mutex::default(),
+            closing_done: Condvar::new(),
+        }
+    }
+
+    /// Whether a close has begun.
+    fn is_closed(&self) -> bool {
+        self.lock_closing().closer.is_some()
+    }
+
+    fn lock_closing(&self) -> MutexGuard<'_, Closing> {
+        self.closing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether the set's close may be waiting for this thread: for a handler of one of its routes, for a
+    /// completion of one of its calls, or for its service thread. Which set the handler or completion
+    /// belongs to is not asked: the first close has taken the routes by then, and `destroy` never runs
+    /// inside one.
+    fn may_be_waited_for(&self) -> bool {
+        ACTIVE_ROUTE_ID.with(|c| c.get() != 0)
+            || is_in_any_completion()
+            || self.service.is_current()
+    }
+
+    #[cfg(test)]
+    fn waiting_closers(&self) -> usize {
+        self.lock_closing().waiting
     }
 
     fn rc(&self) -> *const LogosRuntimeControlBinding {
@@ -1565,7 +1614,7 @@ impl RouteSet {
     }
 
     fn check_open(&self) -> Result<(), Failure> {
-        if self.closed.load(Ordering::SeqCst) {
+        if self.is_closed() {
             return Err(closed_set());
         }
         if is_in_rc_end_callback() {
@@ -1815,7 +1864,7 @@ impl RouteSet {
         {
             let mut g = self.routes.lock().unwrap_or_else(|p| p.into_inner());
             // `close` marks the set before it takes this lock, so it takes every route added here.
-            if !self.closed.load(Ordering::SeqCst) {
+            if !self.is_closed() {
                 g.push(route.clone());
                 self.sub_cbs_all.lock().unwrap_or_else(|p| p.into_inner()).push(sub_cbs);
                 return Ok(route);
@@ -1904,12 +1953,32 @@ impl RouteSet {
         self.call_rc_typed("close_route", &req)
     }
 
-    /// Releases every prepared call, unsubscribes every subscription, releases every route handle,
-    /// and joins the service thread before returning (IF l.2005). Idempotent.
+    /// Releases every prepared call, ends every subscription, releases every route handle, and joins
+    /// the service thread before returning (IF l.1956-1961, l.2005). Idempotent: a later close waits for
+    /// the first one's end. It does not where the first may wait for it, which is on the first one's own
+    /// thread, in an event, end or completion handler, and on the set's service thread.
     pub fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
+        let me = std::thread::current().id();
+        {
+            let mut g = self.lock_closing();
+            match g.closer {
+                None => g.closer = Some(me),
+                Some(closer) => {
+                    if g.done || closer == me || self.may_be_waited_for() {
+                        return;
+                    }
+                    #[cfg(test)]
+                    {
+                        g.waiting += 1;
+                    }
+                    while !g.done {
+                        g = self.closing_done.wait(g).unwrap_or_else(|p| p.into_inner());
+                    }
+                    return;
+                }
+            }
         }
+        let _first = FirstClose(self);
         // 1. Drain handed-off releases on service thread, then sweep remaining prepared calls.
         self.service.shutdown_and_join();
         self.releases.sweep();
@@ -3013,16 +3082,8 @@ mod tests {
     fn mock_set(rc: &LogosRuntimeControlBinding) -> RouteSet {
         let service = Arc::new(ServiceThread::new("mock"));
         let svc = Arc::clone(&service);
-        RouteSet {
-            rc_addr: std::ptr::from_ref(rc) as usize,
-            releases: Arc::new(ReleaseSet::new()),
-            service,
-            handoff: Arc::new(move |t| svc.post(t).is_ok()),
-            fail: Arc::new(FailState::new()),
-            routes: Mutex::default(),
-            sub_cbs_all: Mutex::default(),
-            closed: AtomicBool::new(false),
-        }
+        let handoff: HandoffFn = Arc::new(move |t| svc.post(t).is_ok());
+        RouteSet::with(rc, service, handoff, Arc::default())
     }
 
     /// [SPEC INTERFACE §2.5] "It MUST NOT be invoked from an event or terminal callback for that
@@ -3063,6 +3124,244 @@ mod tests {
         assert_eq!(f.code(), ErrorCode::InvalidParams, "{f:?}");
         assert_eq!(m.released.load(Ordering::SeqCst), 2, "both routes");
         assert!(set.routes.lock().unwrap().is_empty());
+    }
+
+    /// A set over a binding that materializes one route, which lives as long as the test.
+    fn leaked_set() -> (&'static RouteSet, Route, &'static MockRoute) {
+        let (handle, m) = mock_handle(|| {});
+        let control = Box::leak(Box::new(MockControl(handle, Box::new(|| {}))));
+        let state = (&raw mut *control).cast::<c_void>();
+        let rc = Box::leak(Box::new(LogosRuntimeControlBinding { vtable: &MOCK_CONTROL, state }));
+        let set: &'static RouteSet = Box::leak(Box::new(mock_set(rc)));
+        let route = set.materialize("r", [0; 32], &[0xA0], None).unwrap();
+        (set, route, m)
+    }
+
+    /// A prepared call whose Runtime side releases it as INTERFACE §2.9.1 says: the release waits for the
+    /// completion callback.
+    #[derive(Default)]
+    struct MockCall {
+        callbacks: Mutex<Option<LogosAsyncCallbacks>>,
+        completing: Mutex<bool>,
+        completed: Condvar,
+        /// The completion runs inside `submit`.
+        inline: AtomicBool,
+        releases_begun: AtomicUsize,
+        released: AtomicUsize,
+        /// What a release runs before it returns.
+        in_release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    // SAFETY: the callbacks' user data is a `CompletionBox`, which may go to any thread.
+    unsafe impl Send for MockCall {}
+    // SAFETY: As above.
+    unsafe impl Sync for MockCall {}
+
+    impl MockCall {
+        /// The Runtime completes the call, on this thread.
+        fn complete(&self) {
+            let Some(callbacks) = self.callbacks.lock().unwrap().take() else {
+                return;
+            };
+            *self.completing.lock().unwrap() = true;
+            // SAFETY: the call's one completion.
+            unsafe {
+                callbacks.complete.unwrap()(
+                    callbacks.user_data,
+                    LogosResult::OK,
+                    [0xA0u8].as_ptr(),
+                    1,
+                    LogosResponseOwner::EMPTY,
+                );
+            }
+            *self.completing.lock().unwrap() = false;
+            self.completed.notify_all();
+        }
+    }
+
+    unsafe fn mock_call_state(call: *mut LogosAsyncCall) -> &'static MockCall {
+        // SAFETY: the call's state is the test's leaked `MockCall`.
+        unsafe { &*(*call).state.cast::<MockCall>() }
+    }
+
+    unsafe extern "C" fn mock_submit(call: *mut LogosAsyncCall) {
+        // SAFETY: a test's call.
+        let c = unsafe { mock_call_state(call) };
+        if c.inline.load(Ordering::SeqCst) {
+            c.complete();
+        }
+    }
+
+    unsafe extern "C" fn mock_cancel(_: *mut LogosAsyncCall) {}
+
+    unsafe extern "C" fn mock_release_call(call: *mut LogosAsyncCall) {
+        // SAFETY: a test's call.
+        let c = unsafe { mock_call_state(call) };
+        c.releases_begun.fetch_add(1, Ordering::SeqCst);
+        if let Some(f) = c.in_release.lock().unwrap().take() {
+            f();
+        }
+        let mut g = c.completing.lock().unwrap();
+        while *g {
+            g = c.completed.wait(g).unwrap();
+        }
+        c.released.fetch_add(1, Ordering::SeqCst);
+    }
+
+    static MOCK_CALL: LogosAsyncCallVtable = LogosAsyncCallVtable {
+        abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+        struct_size: size_of::<LogosAsyncCallVtable>(),
+        submit: Some(mock_submit),
+        cancel: Some(mock_cancel),
+        release: Some(mock_release_call),
+    };
+
+    fn mock_prepare_on(
+        set: &RouteSet,
+        on_done: impl FnOnce(RawCallResult) + Send + 'static,
+    ) -> (PreparedCall, &'static MockCall) {
+        let c: &'static MockCall = Box::leak(Box::default());
+        let call_id = set.releases.alloc_id();
+        let user_data = Box::into_raw(Box::new(CompletionBox {
+            call_id,
+            fail: Arc::clone(&set.fail),
+            on_done: OnDone::Handler(Box::new(on_done)),
+        }));
+        *c.callbacks.lock().unwrap() = Some(LogosAsyncCallbacks {
+            abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+            struct_size: size_of::<LogosAsyncCallbacks>(),
+            complete: Some(consumer_complete_trampoline),
+            user_data: user_data.cast::<c_void>(),
+        });
+        let state = (&raw const *c).cast_mut().cast::<c_void>();
+        set.releases.register_call(call_id, LogosAsyncCall { vtable: &MOCK_CALL, state });
+        let inner = PreparedCallInner {
+            call_id,
+            releases: Arc::clone(&set.releases),
+            handoff: Arc::clone(&set.handoff),
+            submitted: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        };
+        (PreparedCall { inner: Arc::new(inner) }, c)
+    }
+
+    /// Runs `f` on a thread of its own and gives what it answered.
+    fn on_a_thread<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(f()));
+        rx
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + HUNG;
+        while !done() {
+            assert!(std::time::Instant::now() < until, "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// [SPEC INTERFACE §2.8, l.1956-1961] A close that returned before the first one's end would let
+    /// `_MODULE_destroy` return while the module still uses its routes.
+    #[test]
+    fn a_second_close_waits_for_the_first() {
+        let (set, route, m) = leaked_set();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let on_event: EventCallback = Box::new(move |_| {
+            entered_tx.send(()).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(HUNG);
+        });
+        let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+        sub.inner.push_event(vec![0xA0]);
+        entered.recv_timeout(HUNG).unwrap();
+        // The first one waits for the handler.
+        let first = on_a_thread(|| set.close());
+        until("the first close did not begin", || set.is_closed());
+        let second = on_a_thread(move || {
+            set.close();
+            m.released.load(Ordering::SeqCst)
+        });
+        let released = loop {
+            match second.try_recv() {
+                Ok(n) => break Ok(n),
+                Err(_) if set.waiting_closers() > 0 => break Err(()),
+                Err(_) => std::thread::yield_now(),
+            }
+        };
+        assert_eq!(released, Err(()), "it returned before the route was released");
+        drop(gate_tx);
+        assert_eq!(second.recv_timeout(HUNG), Ok(1));
+        assert_eq!(first.recv_timeout(HUNG), Ok(()));
+        set.close();
+        assert_eq!(m.released.load(Ordering::SeqCst), 1);
+    }
+
+    /// Where the first close waits for this thread, a second one does not wait for the first: in a handler,
+    /// in a completion, on the set's service thread and on the closer's own thread.
+    #[test]
+    fn a_second_close_does_not_wait_where_the_first_waits_for_it() {
+        let closes_again = |set: &'static RouteSet| {
+            until("the first close did not begin", || set.is_closed());
+            set.close();
+        };
+
+        // An event handler, and the handler of the subscription's end.
+        for in_end in [false, true] {
+            let (set, route, m) = leaked_set();
+            let (tx, entered) = std::sync::mpsc::channel();
+            let again = move || {
+                tx.send(()).unwrap();
+                closes_again(set);
+            };
+            let sub = if in_end {
+                let on_end: SubscriptionEndCallback = Box::new(move |_| again());
+                let sub = route.subscribe_raw(c"a.b_event", Box::new(|_| {}), Some(on_end));
+                let sub = sub.unwrap();
+                sub.inner.signal_runtime_end(ErrorCode::NotReady);
+                sub
+            } else {
+                let on_event: EventCallback = Box::new(move |_| again());
+                let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+                sub.inner.push_event(vec![0xA0]);
+                sub
+            };
+            entered.recv_timeout(HUNG).unwrap();
+            let first = on_a_thread(|| set.close());
+            assert_eq!(first.recv_timeout(HUNG), Ok(()), "stopped in a handler");
+            assert_eq!(m.released.load(Ordering::SeqCst), 1);
+            drop(sub);
+        }
+
+        // A completion handler.
+        let (set, _route, _) = leaked_set();
+        let (tx, entered) = std::sync::mpsc::channel();
+        let (call, c) = mock_prepare_on(set, move |_| {
+            tx.send(()).unwrap();
+            closes_again(set);
+        });
+        call.submit();
+        std::thread::spawn(|| c.complete());
+        entered.recv_timeout(HUNG).unwrap();
+        let first = on_a_thread(|| set.close());
+        assert_eq!(first.recv_timeout(HUNG), Ok(()), "stopped in a completion handler");
+        assert_eq!(c.released.load(Ordering::SeqCst), 1);
+
+        // The set's service thread, and the closer's own thread in the Runtime's release.
+        let (set, _route, _) = leaked_set();
+        let (call, c) = mock_prepare_on(set, |_| ());
+        *c.in_release.lock().unwrap() = Some(Box::new(|| set.close()));
+        assert!((set.handoff)(Box::new(move || closes_again(set))));
+        let first = on_a_thread(|| set.close());
+        assert_eq!(
+            first.recv_timeout(HUNG),
+            Ok(()),
+            "stopped on the service or the closer's thread"
+        );
+        assert_eq!(c.released.load(Ordering::SeqCst), 1);
+        drop(call);
     }
 
     /// [G611, G612] A panic in any of a consumer's handlers fails the instance.

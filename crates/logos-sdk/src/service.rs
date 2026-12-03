@@ -8,7 +8,7 @@ use crate::panic;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 
 thread_local! {
     /// Non-zero when this thread is currently inside a prepared-call completion callback,
@@ -43,6 +43,11 @@ impl Drop for CompletionGuard {
 /// Returns `true` if the current thread is inside the completion callback for `id`.
 pub fn is_in_completion(id: u64) -> bool {
     id != 0 && ACTIVE_COMPLETION_ID.with(|c| c.get() == id)
+}
+
+/// Whether the current thread is inside any prepared call's completion callback.
+pub(crate) fn is_in_any_completion() -> bool {
+    ACTIVE_COMPLETION_ID.with(|c| c.get() != 0)
 }
 
 /// Marks the current thread as inside a Runtime Control end callback, until dropped (Fable S10).
@@ -82,7 +87,8 @@ type Task = Box<dyn FnOnce() + Send + 'static>;
 struct QueueState {
     tasks: VecDeque<Task>,
     closed: bool,
-    started: bool,
+    /// The thread, once it was started.
+    thread: Option<ThreadId>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -107,7 +113,7 @@ impl ServiceThread {
                 Mutex::new(QueueState {
                     tasks: VecDeque::new(),
                     closed: false,
-                    started: false,
+                    thread: None,
                     handle: None,
                 }),
                 Condvar::new(),
@@ -129,13 +135,13 @@ impl ServiceThread {
         if guard.closed {
             return Err(task);
         }
-        if !guard.started {
+        if guard.thread.is_none() {
             let shared = Arc::clone(&self.state);
             let thread_name = format!("lcn-svc-{}", self.name);
             let builder = std::thread::Builder::new().name(thread_name);
             match builder.spawn(move || service_loop(shared)) {
                 Ok(handle) => {
-                    guard.started = true;
+                    guard.thread = Some(handle.thread().id());
                     guard.handle = Some(handle);
                 }
                 Err(e) => {
@@ -149,14 +155,18 @@ impl ServiceThread {
         Ok(())
     }
 
+    fn thread(&self) -> Option<ThreadId> {
+        self.state.0.lock().unwrap_or_else(|p| p.into_inner()).thread
+    }
+
     /// Returns `true` if the OS thread was ever started (for unit tests).
     pub fn is_started(&self) -> bool {
-        let (lock, _) = &*self.state;
-        let guard = match lock.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.started
+        self.thread().is_some()
+    }
+
+    /// Whether this is the service thread.
+    pub(crate) fn is_current(&self) -> bool {
+        self.thread() == Some(std::thread::current().id())
     }
 
     /// Closes the queue, waits for already-queued tasks to drain, and joins the service thread if
