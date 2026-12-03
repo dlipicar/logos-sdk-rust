@@ -66,6 +66,8 @@ pub struct Runtime {
     pub late_uses: AtomicUsize,
     /// The Runtime's operation, by name, that counts as waiting and waits for the gate, once.
     pub holds: Mutex<Option<&'static str>>,
+    /// What the Runtime's operation, by name, runs first, once.
+    pub during: Mutex<Option<(&'static str, Box<dyn FnOnce() + Send>)>>,
     /// The last subscription's handler and its state, until the route's release.
     pub subscriber: Mutex<Option<(LogosEventHandler, usize)>>,
     /// What a module gives the test for its threads that outlive it.
@@ -102,6 +104,7 @@ impl Runtime {
             log: Mutex::default(),
             late_uses: AtomicUsize::new(0),
             holds: Mutex::default(),
+            during: Mutex::default(),
             subscriber: Mutex::default(),
             lent: Mutex::default(),
             waiting: AtomicUsize::new(0),
@@ -129,6 +132,10 @@ impl Runtime {
         if self.holds.lock().unwrap().take_if(|held| *held == name).is_some() {
             self.waiting.fetch_add(1, Ordering::SeqCst);
             self.wait_gate();
+        }
+        let during = self.during.lock().unwrap().take_if(|(operation, _)| *operation == name);
+        if let Some((_, f)) = during {
+            f();
         }
         if self.destroyed.load(Ordering::SeqCst) {
             self.late_uses.fetch_add(1, Ordering::SeqCst);

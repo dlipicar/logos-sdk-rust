@@ -194,9 +194,11 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   - In a completion handler of one of the set's own calls it is refused: one line on standard error says so,
     nothing has changed, and a later `close()` from outside does it all [IMPL]. When the last reference is dropped
     there, one line says so, and the set stays open until `destroy` closes it.
-  - On the set's service thread, which runs the releases that handlers hand off, a first close ends the process
-    with one line on standard error. The way there is a value that such a release frees and that holds the last
-    reference.
+  - The same holds inside an operation on one of the set's own routes, on that operation's thread (IF l.1935)
+    [IMPL]: in a synchronous call that re-entered your module, or when a route's release or a refused
+    subscription drops the handler that holds the last reference.
+  - Inside an operation on the Runtime Control binding (`call_rc_*`, `open_route`, a preparation there) a first
+    close goes on and does it all.
 - **Every `close()` waits** for the set's handlers and completions, and a later one for the first one's end. So
   call none while you hold a lock that a handler or a completion takes, nor inside a provider handler that a
   synchronous call on one of the set's routes waits for. A later `close()` inside a handler, a completion or an

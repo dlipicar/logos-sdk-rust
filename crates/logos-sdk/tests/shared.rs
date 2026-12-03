@@ -164,6 +164,29 @@ fn destroy_waits_for_a_detached_threads_use() {
     }
 }
 
+/// A call on the Runtime Control binding may re-enter the module. The first close there does it all: it releases
+/// nothing that the call uses.
+#[test]
+fn a_close_inside_a_runtime_control_call_goes_on() {
+    for operation in ["call", "release_response"] {
+        let inst = ProbeInstance::new(&BINDING);
+        let runtime = inst.runtime;
+        inst.dispatch("lend");
+        let (_services, set): Lent = runtime.lent();
+        let route = set.materialize("r", [0; 32], &[0xA0], None).unwrap();
+        let s = Arc::clone(&set);
+        *runtime.during.lock().unwrap() = Some((operation, Box::new(move || s.close())));
+        let (s, (tx, called)) = (Arc::clone(&set), mpsc::channel());
+        std::thread::spawn(move || tx.send(s.call_rc_raw("probe", &[0xA0])).unwrap());
+        assert_eq!(within(&called, "the call"), Ok(vec![0xA0]));
+        assert_eq!(*runtime.log.lock().unwrap(), ["route release"]);
+        let late = set.call_rc_raw("probe", &[0xA0]).unwrap_err();
+        assert_eq!(late.code(), ErrorCode::InvalidParams, "the set is closed");
+        drop((inst, route, set));
+        assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0);
+    }
+}
+
 /// A thread that outlives the instance may wait for a call's outcome. Destroy ends that wait.
 #[test]
 fn destroy_ends_a_detached_threads_wait_for_an_outcome() {

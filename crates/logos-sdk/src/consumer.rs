@@ -1955,8 +1955,9 @@ impl RouteSet {
     /// in. A later close from outside does.
     ///
     /// **Inside a completion handler of one of the set's own calls the first close is refused**, with a
-    /// line on standard error, and changes nothing: that call cannot be released there (IF l.2043). Close
-    /// the set from outside. A drop there leaves the close to the instance's `destroy`.
+    /// line on standard error, and changes nothing: that call cannot be released there (IF l.2043). Nor can a
+    /// route inside an operation on it, a call that re-entered the module for one (IF l.1935). Close the set
+    /// from outside. A drop there leaves the close to the instance's `destroy`.
     pub fn close(&self) {
         self.core.close();
     }
@@ -1988,24 +1989,42 @@ impl SetCore {
         self.lock_closing().waiting
     }
 
+    /// What this thread is inside that the first close cannot run in, and the rule: it could neither make a
+    /// release there nor wait for one. A call is not released in its own completion callback, and a route's
+    /// release waits for the operation on it.
+    ///
+    /// An operation on the Runtime Control binding is not asked. A close releases nothing of that, so the first
+    /// one goes on inside it.
+    fn inside(&self) -> Option<[&'static str; 2]> {
+        if self.releases.completes_here() {
+            return Some(["a completion handler of one of its own calls", "INTERFACE l.2043"]);
+        }
+        let routes = self.routes.lock().unwrap_or_else(|p| p.into_inner());
+        let operates = routes.iter().any(|r| r.inner.in_operation());
+        operates.then_some(["an operation on one of its own routes", "INTERFACE l.1935"])
+    }
+
     /// [`RouteSet::close`].
     pub(crate) fn close(&self) {
         let me = std::thread::current().id();
+        // Asked before the lock: `materialize` takes the two in the other order. It does not change meanwhile.
+        let inside = self.inside();
         let first = {
             let mut g = self.lock_closing();
-            match g.closer {
-                None if self.releases.completes_here() => {
-                    panic::log_line(
-                        "a route set's close inside a completion handler of one of its own calls is \
-                         refused, and the set stays open (INTERFACE l.2043): close it from outside",
-                    );
+            match (g.closer, inside) {
+                (None, Some([place, rule])) => {
+                    drop(g);
+                    panic::log_line(&format!(
+                        "a route set's close inside {place} is refused, and the set stays open ({rule}): close \
+                         it from outside"
+                    ));
                     return;
                 }
-                None => {
+                (None, None) => {
                     g.closer = Some(me);
                     true
                 }
-                Some(closer) => {
+                (Some(closer), _) => {
                     if !g.done && (closer == me || self.may_be_waited_for()) {
                         return;
                     }
@@ -2063,14 +2082,12 @@ impl SetCore {
 
 impl Drop for RouteSet {
     fn drop(&mut self) {
-        if !self.core.is_closed() && self.core.releases.completes_here() {
-            // A close would wait for the callback this is inside.
-            panic::log_line(
-                "a route set was dropped inside a completion handler of one of its own calls (INTERFACE \
-                 l.2043): it stays open until `destroy` closes it",
-            );
-        } else {
-            self.core.close();
+        match self.core.inside() {
+            // A close would wait for what this is inside.
+            Some([place, rule]) if !self.core.is_closed() => panic::log_line(&format!(
+                "a route set was dropped inside {place} ({rule}): it stays open until `destroy` closes it"
+            )),
+            _ => self.core.close(),
         }
     }
 }
@@ -2252,8 +2269,11 @@ mod tests {
         unsubscribe_failures: AtomicUsize,
         /// What `unsubscribe` was called with.
         unsubscribed: Mutex<Vec<LogosSubscriptionId>>,
-        /// What a call runs while it is in progress.
+        /// `subscribe` is refused.
+        refuses_subscribe: AtomicBool,
+        /// What a call runs while it is in progress, and what the release runs.
         in_call: Box<dyn Fn() + Send + Sync>,
+        in_release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         prepares: MockPrepares,
     }
 
@@ -2333,6 +2353,9 @@ mod tests {
             if let Some(f) = &*m.in_subscribe.lock().unwrap() {
                 f(*out);
             }
+            if m.refuses_subscribe.load(Ordering::SeqCst) {
+                return refused();
+            }
         }
         LogosResult::OK
     }
@@ -2357,6 +2380,9 @@ mod tests {
         // SAFETY: a test's handle.
         let m = unsafe { mock(route) };
         m.during(pause);
+        if let Some(f) = m.in_release.lock().unwrap().take() {
+            f();
+        }
         m.released.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -2430,7 +2456,9 @@ mod tests {
             in_unsubscribe: Mutex::default(),
             unsubscribe_failures: AtomicUsize::new(0),
             unsubscribed: Mutex::default(),
+            refuses_subscribe: AtomicBool::new(false),
             in_call: Box::new(in_call),
+            in_release: Mutex::default(),
             prepares: MockPrepares::default(),
         }));
         let handle = LogosRouteHandle {
@@ -4327,6 +4355,130 @@ mod tests {
             end_the_instance(&core.fail);
             assert_eq!(released(), [1, 1]);
             drop(call);
+        }
+    }
+
+    /// [SPEC INTERFACE l.1935] Nor can a close release a route inside an operation on it, a call that re-entered
+    /// the module for one. It is refused, and a close from outside does it all. A close of another set goes on.
+    #[test]
+    fn a_close_in_an_own_operation_is_refused() {
+        if let Some(lines) = lines_of_a_child("a_close_in_an_own_operation_is_refused") {
+            let line = "logos-sdk: a route set's close inside an operation on one of its own routes is \
+                        refused, and the set stays open (INTERFACE l.1935): close it from outside";
+            assert_eq!(lines, [line; 5], "one line for each refusal");
+            return;
+        }
+        for operation in ["call", "prepare", "subscribe", "unsubscribe", "release"] {
+            eprintln!("{operation}");
+            let (other, _other_route, other_m) = leaked_set();
+            let cell: Arc<std::sync::OnceLock<&'static RouteSet>> = Arc::default();
+            let c = Arc::clone(&cell);
+            let closes = Arc::new(move || {
+                other.close();
+                c.get().unwrap().close();
+            });
+            let in_call = Arc::clone(&closes);
+            let (set, route, m) = owned_set_with(move || in_call());
+            let set: &'static RouteSet = Box::leak(Box::new(set));
+            cell.set(set).unwrap();
+            let operated = on_a_thread(move || match operation {
+                "call" => route.call_raw("ping", &[0xA0]).map(drop),
+                "prepare" => {
+                    *m.prepares.during.lock().unwrap() = Some(Box::new(move || closes()));
+                    route.prepare_raw("ping", &[0xA0], None, false, |_| {}).map(drop)
+                }
+                "subscribe" => {
+                    *m.in_subscribe.lock().unwrap() = Some(Box::new(move |_| closes()));
+                    route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None).map(drop)
+                }
+                "unsubscribe" => {
+                    *m.in_unsubscribe.lock().unwrap() = Some(Box::new(move || closes()));
+                    route.subscribe_raw(c"a.b_event", Box::new(|_| {}), None)?.unsubscribe()
+                }
+                _ => {
+                    *m.in_release.lock().unwrap() = Some(Box::new(move || closes()));
+                    route.release();
+                    Ok(())
+                }
+            });
+            assert_eq!(operated.recv_timeout(HUNG), Ok(Ok(())), "{operation}");
+            assert_eq!(other_m.released.load(Ordering::SeqCst), 1, "the other set's close");
+            assert!(!set.core.is_closed(), "{operation}: the refused close began");
+            assert_eq!(m.released.load(Ordering::SeqCst), usize::from(operation == "release"));
+            on_a_thread(|| set.close()).recv_timeout(HUNG).expect("the later close");
+            assert_eq!(m.released.load(Ordering::SeqCst), 1, "{operation}");
+        }
+    }
+
+    /// [SPEC INTERFACE l.1935, l.2005] A set whose last reference is dropped there is left for destroy. It is not
+    /// where another thread closes it already.
+    #[test]
+    fn a_set_dropped_in_an_own_operation_is_left_for_destroy() {
+        if let Some(lines) =
+            lines_of_a_child("a_set_dropped_in_an_own_operation_is_left_for_destroy")
+        {
+            let line = "logos-sdk: a route set was dropped inside an operation on one of its own routes \
+                        (INTERFACE l.1935): it stays open until `destroy` closes it";
+            assert_eq!(lines, [line; 3]);
+            return;
+        }
+        let cases = [
+            "a call",
+            "a call, closed elsewhere",
+            "a refused subscription's handler",
+            "a release that a handler hands off",
+        ];
+        for case in cases {
+            eprintln!("{case}");
+            let last = Arc::new(Mutex::new(None::<RouteSet>));
+            let l = Arc::clone(&last);
+            let (set, route, m) = owned_set_with(move || {
+                let set = l.lock().unwrap().take().unwrap();
+                if case == "a call, closed elsewhere" {
+                    let core = Arc::clone(&set.core);
+                    let closer = Arc::clone(&core);
+                    std::thread::spawn(move || closer.close());
+                    until("the close did not begin", || core.is_closed());
+                }
+                drop(set);
+            });
+            let core = Arc::clone(&set.core);
+            let operated = on_a_thread(move || {
+                if case == "a refused subscription's handler" {
+                    m.refuses_subscribe.store(true, Ordering::SeqCst);
+                    let on_event: EventCallback = Box::new(move |_| set.close());
+                    route.subscribe_raw(c"a.b_event", on_event, None).is_err()
+                } else if case == "a release that a handler hands off" {
+                    // The set's service thread runs it, and frees the handler.
+                    let own = route.clone();
+                    let (gate_tx, gate) = std::sync::mpsc::channel::<()>();
+                    let gate = Mutex::new(gate);
+                    let on_event: EventCallback = Box::new(move |_| {
+                        let _last = &set;
+                        let _ = gate.lock().unwrap().recv_timeout(HUNG);
+                        own.release();
+                    });
+                    let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
+                    sub.inner.push_event(vec![0xA0]);
+                    let freed = Arc::downgrade(&sub.inner);
+                    drop((sub, gate_tx));
+                    until("the handler was not freed", || freed.strong_count() == 0);
+                    until("no release", || m.released.load(Ordering::SeqCst) == 1);
+                    true
+                } else {
+                    *last.lock().unwrap() = Some(set);
+                    route.call_raw("ping", &[0xA0]).is_ok()
+                }
+            });
+            assert_eq!(operated.recv_timeout(HUNG), Ok(true), "{case}");
+            if case != "a call, closed elsewhere" {
+                assert!(!core.is_closed());
+                let handed_off = case == "a release that a handler hands off";
+                assert_eq!(m.released.load(Ordering::SeqCst), usize::from(handed_off));
+            }
+            end_the_instance(&core.fail);
+            assert_eq!(m.released.load(Ordering::SeqCst), 1, "{case}");
+            until("the instance still has the set", || Arc::strong_count(&core) == 1);
         }
     }
 
