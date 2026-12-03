@@ -29,7 +29,7 @@ use crate::threads;
 use crate::typed::{self, BoundedText, Typed};
 use crate::wipe::{Sensitive, Wipe};
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -687,7 +687,9 @@ struct RouteInner {
     /// The instance's: a panic in one of the route's handlers fails it.
     fail: Arc<FailState>,
     on_end: Option<RouteEndCallback>,
-    subs: Mutex<HashMap<LogosSubscriptionId, Arc<SubShared>>>,
+    /// No `HashMap`: making one may panic for want of random bytes, and the Runtime's handle has no owner
+    /// that releases it before this value exists.
+    subs: Mutex<BTreeMap<LogosSubscriptionId, Arc<SubShared>>>,
     /// Keeps raw user_data pointer for `observe_end` / `observe_subscription_end` alive until
     /// `raw_release` returns (so the Runtime finishes all end callbacks before we free it!).
     cb_state: Mutex<Option<usize>>,
@@ -812,7 +814,7 @@ impl RouteInner {
             handoff,
             fail,
             on_end,
-            subs: Mutex::new(HashMap::new()),
+            subs: Mutex::default(),
             cb_state: Mutex::new(None),
         }
     }
@@ -896,7 +898,7 @@ impl RouteInner {
         // Unsubscribe all active subscriptions BEFORE releasing the route handle (IF §2.5).
         let subs: Vec<Arc<SubShared>> = {
             let mut g = self.subs.lock().unwrap_or_else(|p| p.into_inner());
-            g.drain().map(|(_, s)| s).collect()
+            std::mem::take(&mut *g).into_values().collect()
         };
         for s in subs {
             let _ = s.unsubscribe_and_stop();
