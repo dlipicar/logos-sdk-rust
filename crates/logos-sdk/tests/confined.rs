@@ -668,9 +668,12 @@ fn destroy_waits_for_a_detached_jobs_invocation() {
 #[test]
 fn destroy_closes_the_sets_that_are_open() {
     let (inst, runtime, lent) = lending();
-    let call = lent.set.prepare_rc_raw("probe", &[0xA0], None, |_| {}).unwrap();
+    let state = Arc::new(());
+    let held = Arc::clone(&state);
+    let call = lent.set.prepare_rc_raw("probe", &[0xA0], None, move |_| drop(held)).unwrap();
     drop(inst);
     assert_eq!(log(runtime), ["release", "route release"]);
+    assert_eq!(Arc::strong_count(&state), 1, "the unsubmitted call's handler is still there");
     drop((call, lent));
     assert_eq!(log(runtime).len(), 2);
     assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0);

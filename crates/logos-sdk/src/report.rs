@@ -35,6 +35,40 @@ use std::thread::ThreadId;
 /// Callback used to hand off a release task off the completion callback thread.
 pub type HandoffFn = Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> bool + Send + Sync>;
 
+/// What a prepared call's completion callback gets as its `user_data`, a `Box`'s pointer. The completion of a
+/// submitted call takes it back. Dropped, this frees it: for a call whose completion never runs, which is one
+/// that was not prepared, or that was released unsubmitted [SPEC INTERFACE l.2035, l.2041].
+pub(crate) struct CallbackState {
+    user_data: *mut c_void,
+    free: unsafe fn(*mut c_void),
+}
+
+// SAFETY: it owns a `Send` value, as `new` asks.
+unsafe impl Send for CallbackState {}
+
+impl CallbackState {
+    pub(crate) fn new<T: Send + 'static>(state: T) -> Self {
+        unsafe fn free<T>(user_data: *mut c_void) {
+            // SAFETY: `new`'s pointer, which nobody else takes back.
+            let state = unsafe { Box::from_raw(user_data.cast::<T>()) };
+            // It may hold a handler of the author's, whose drop may panic.
+            panic::drop_quietly(state);
+        }
+        CallbackState { user_data: Box::into_raw(Box::new(state)).cast(), free: free::<T> }
+    }
+
+    pub(crate) fn user_data(&self) -> *mut c_void {
+        self.user_data
+    }
+}
+
+impl Drop for CallbackState {
+    fn drop(&mut self) {
+        // SAFETY: `new` made the two for each other, and this is dropped only where no completion runs.
+        unsafe { (self.free)(self.user_data) };
+    }
+}
+
 /// Heap-pinned `LogosAsyncCall` slot so its address never moves while `submit`/`cancel` run
 /// outside the lock and `release` waits for `in_op == 0` (IF l.2039).
 struct PinnedCallSlot {
@@ -45,7 +79,17 @@ struct PinnedCallSlot {
 
 struct PinnedState {
     in_op: usize,
-    released: bool,
+    phase: Phase,
+}
+
+/// How far a call is, and with it who frees its callback's state.
+enum Phase {
+    /// Not submitted: whoever releases the call.
+    Prepared(CallbackState),
+    /// Submitted: the completion.
+    Submitted,
+    /// The release has begun.
+    Released,
 }
 
 // SAFETY: Access to `raw` is strictly serialized between `submit`/`cancel` (holding `in_op > 0`)
@@ -55,40 +99,45 @@ unsafe impl Send for PinnedCallSlot {}
 unsafe impl Sync for PinnedCallSlot {}
 
 impl PinnedCallSlot {
-    fn new(call: LogosAsyncCall) -> Arc<Self> {
+    fn new(call: LogosAsyncCall, callback: CallbackState) -> Arc<Self> {
         let raw = Box::into_raw(Box::new(call));
         Arc::new(PinnedCallSlot {
             raw,
-            state: Mutex::new(PinnedState { in_op: 0, released: false }),
+            state: Mutex::new(PinnedState { in_op: 0, phase: Phase::Prepared(callback) }),
             cv: Condvar::new(),
         })
     }
 
+    /// Submits the call, once. From here on its completion runs, whatever becomes of the submission
+    /// [SPEC INTERFACE l.2008].
     fn submit(&self) {
         let submit_fn = {
             let mut g = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if g.released {
+            if !matches!(g.phase, Phase::Prepared(_)) {
                 return;
             }
-            // SAFETY: `self.raw` stays allocated until `released == true` after `in_op == 0`.
+            // SAFETY: `self.raw` stays allocated until the phase is `Released` after `in_op == 0`.
             let vt = unsafe { (*self.raw).vtable };
             if vt.is_null() {
                 return;
             }
             // SAFETY: `vt` is valid per `check_async_call`.
-            let f = unsafe { (*vt).submit };
+            let Some(f) = (unsafe { (*vt).submit }) else {
+                return;
+            };
+            if let Phase::Prepared(callback) = std::mem::replace(&mut g.phase, Phase::Submitted) {
+                std::mem::forget(callback);
+            }
             g.in_op += 1;
             f
         };
-        if let Some(f) = submit_fn {
-            let _ = panic::catch(|| {
-                // SAFETY: `self.raw` is pinned and `in_op > 0` blocks `release` until we decrement.
-                unsafe { f(self.raw) };
-            });
-        }
+        let _ = panic::catch(|| {
+            // SAFETY: `self.raw` is pinned and `in_op > 0` blocks `release` until we decrement.
+            unsafe { submit_fn(self.raw) };
+        });
         let mut g = match self.state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -105,10 +154,10 @@ impl PinnedCallSlot {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if g.released {
+            if matches!(g.phase, Phase::Released) {
                 return;
             }
-            // SAFETY: `self.raw` stays allocated until `released == true` after `in_op == 0`.
+            // SAFETY: `self.raw` stays allocated until the phase is `Released` after `in_op == 0`.
             let vt = unsafe { (*self.raw).vtable };
             if vt.is_null() {
                 return;
@@ -134,33 +183,35 @@ impl PinnedCallSlot {
         }
     }
 
-    fn release_once(&self) {
-        let release_fn = {
+    /// Releases the call, once. Answers the callback's state of one that was not submitted, for the caller to
+    /// drop.
+    #[must_use]
+    fn release_once(&self) -> Option<CallbackState> {
+        let (release_fn, callback) = {
             let mut g = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if g.released {
-                return;
-            }
             while g.in_op > 0 {
                 g = match self.cv.wait(g) {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
             }
-            if g.released {
-                return;
-            }
-            g.released = true;
+            let callback = match std::mem::replace(&mut g.phase, Phase::Released) {
+                Phase::Prepared(callback) => Some(callback),
+                Phase::Submitted => None,
+                Phase::Released => return None,
+            };
             // SAFETY: `self.raw` is still alive and no other thread holds `in_op`.
             let vt = unsafe { (*self.raw).vtable };
-            if vt.is_null() {
+            let release_fn = if vt.is_null() {
                 None
             } else {
                 // SAFETY: `vt` is valid per `check_async_call`.
                 unsafe { (*vt).release }
-            }
+            };
+            (release_fn, callback)
         };
         if let Some(f) = release_fn {
             let _ = panic::catch(|| {
@@ -172,22 +223,14 @@ impl PinnedCallSlot {
         unsafe {
             drop(Box::from_raw(self.raw));
         }
+        callback
     }
 }
 
 impl Drop for PinnedCallSlot {
     fn drop(&mut self) {
         // Ensure no memory leak if a slot is somehow dropped without `release_once`.
-        let released = {
-            let g = match self.state.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            g.released
-        };
-        if !released {
-            self.release_once();
-        }
+        drop(self.release_once());
     }
 }
 
@@ -201,10 +244,14 @@ pub(crate) struct Preparing<'a> {
 }
 
 impl Preparing<'_> {
-    /// Adds the call that was prepared. After a sweep that began meanwhile the call is released instead,
-    /// unsubmitted, and refused: the sweep waits for that, unless it ran on this thread.
-    pub(crate) fn register(self, call: LogosAsyncCall) -> Result<(), Failure> {
-        let slot = PinnedCallSlot::new(call);
+    /// Adds the call that was prepared with `callback`. After a sweep that began meanwhile the call is released
+    /// instead, unsubmitted, and refused: the sweep waits for that, unless it ran on this thread.
+    pub(crate) fn register(
+        self,
+        call: LogosAsyncCall,
+        callback: CallbackState,
+    ) -> Result<(), Failure> {
+        let slot = PinnedCallSlot::new(call, callback);
         {
             let mut g = self.set.lock();
             if !g.swept {
@@ -212,7 +259,7 @@ impl Preparing<'_> {
                 return Ok(());
             }
         }
-        slot.release_once();
+        drop(slot.release_once());
         Err(swept())
     }
 }
@@ -301,10 +348,6 @@ impl ReleaseSet {
         }
     }
 
-    fn insert(&self, id: u64, slot: Arc<PinnedCallSlot>) {
-        self.lock().live.insert(id, slot);
-    }
-
     /// Takes entry `id` out of the set under lock and releases it outside the lock (Fable S7).
     pub fn release_id(&self, id: u64) {
         let slot = {
@@ -322,9 +365,12 @@ impl ReleaseSet {
 
     /// Releases a call that is in `releasing` for this thread.
     fn release_taken(&self, id: u64, slot: &PinnedCallSlot) {
-        slot.release_once();
+        let callback = slot.release_once();
         self.lock().releasing.retain(|(i, _)| *i != id);
         self.changed.notify_all();
+        // Only now: what the handler captured may close the route set, and wait for a close that waits for
+        // the releases of other threads.
+        drop(callback);
     }
 
     /// Releases every prepared call still in the set (destroy step 4, IF l.2005), and waits for the
@@ -549,14 +595,17 @@ unsafe fn submit_report_failure_now(
     let Some(prepare_call) = (unsafe { (*vtable).prepare_call }) else {
         return;
     };
+    let Ok(preparing) = releases.prepare() else {
+        return;
+    };
     let payload = encode_report_failure_request(reason);
-    let call_id = releases.alloc_id();
-    let ctx_ptr = Box::into_raw(Box::new(ReportCompletionCtx {
+    let call_id = preparing.id;
+    let callback = CallbackState::new(ReportCompletionCtx {
         module_name: module_name.to_owned(),
         call_id,
         releases: Arc::downgrade(releases),
         handoff: Arc::clone(handoff),
-    }));
+    });
     let opts = LogosAsyncOptions {
         abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
         struct_size: size_of::<LogosAsyncOptions>(),
@@ -567,7 +616,7 @@ unsafe fn submit_report_failure_now(
         abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
         struct_size: size_of::<LogosAsyncCallbacks>(),
         complete: Some(report_complete_trampoline),
-        user_data: ctx_ptr.cast::<c_void>(),
+        user_data: callback.user_data(),
     };
     let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
     let method = c"report_failure";
@@ -584,10 +633,6 @@ unsafe fn submit_report_failure_now(
         )
     };
     if r.code != ErrorCode::Ok.raw() {
-        // SAFETY: `prepare_call` failed so `complete` will never run; reclaim `ctx_ptr`.
-        unsafe {
-            drop(Box::from_raw(ctx_ptr));
-        }
         panic::log_line(&format!(
             "{module_name}: report_failure prepare_call failed with code {}",
             r.code.0
@@ -596,21 +641,18 @@ unsafe fn submit_report_failure_now(
     }
     // SAFETY: `raw_call` was populated by a successful `prepare_call`.
     if !unsafe { check_async_call(&raw_call) } {
-        // SAFETY: invalid call handle; reclaim `ctx_ptr`.
-        unsafe {
-            drop(Box::from_raw(ctx_ptr));
-        }
         panic::log_line(&format!("{module_name}: report_failure returned malformed async call"));
         return;
     }
-    let slot = PinnedCallSlot::new(raw_call);
-    releases.insert(call_id, Arc::clone(&slot));
-    slot.submit();
+    if preparing.register(raw_call, callback).is_ok() {
+        releases.submit_id(call_id);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn encode_report_failure_round_trips() {
@@ -619,12 +661,131 @@ mod tests {
         assert_eq!(val.get("reason").and_then(|v| v.as_str()), Some("panic in `trigger_panic`"));
     }
 
+    /// A call's Runtime side, which completes it inside `submit`. The binding's state as well.
+    #[derive(Default)]
+    struct Mock {
+        /// What a prepare sweeps before it answers.
+        sweeps: Option<Arc<ReleaseSet>>,
+        callbacks: Mutex<Option<LogosAsyncCallbacks>>,
+        submitted: AtomicUsize,
+        released: AtomicUsize,
+    }
+    unsafe fn mock(call: *mut LogosAsyncCall) -> &'static Mock {
+        // SAFETY: the test's leaked mock.
+        unsafe { &*(*call).state.cast::<Mock>() }
+    }
+    unsafe extern "C" fn submit(call: *mut LogosAsyncCall) {
+        // SAFETY: as above.
+        let m = unsafe { mock(call) };
+        m.submitted.fetch_add(1, Ordering::SeqCst);
+        let callbacks = m.callbacks.lock().unwrap().take().unwrap();
+        let (none, owner) = (std::ptr::null(), LogosResponseOwner::EMPTY);
+        // SAFETY: the call's one completion.
+        unsafe {
+            callbacks.complete.unwrap()(callbacks.user_data, LogosResult::OK, none, 0, owner)
+        };
+    }
+    unsafe extern "C" fn cancel(_: *mut LogosAsyncCall) {}
+    unsafe extern "C" fn release(call: *mut LogosAsyncCall) {
+        // SAFETY: as above.
+        unsafe { mock(call) }.released.fetch_add(1, Ordering::SeqCst);
+    }
+    static CALL: LogosAsyncCallVtable = LogosAsyncCallVtable {
+        abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
+        struct_size: size_of::<LogosAsyncCallVtable>(),
+        submit: Some(submit),
+        cancel: Some(cancel),
+        release: Some(release),
+    };
+
+    fn mock_call(m: &'static Mock) -> LogosAsyncCall {
+        LogosAsyncCall { vtable: &CALL, state: (&raw const *m).cast_mut().cast() }
+    }
+
+    /// A call whose release began gets no submission, whoever still had hold of it. Who drops it releases it.
+    #[test]
+    fn a_released_call_is_not_submitted() {
+        let state = Arc::new(());
+        let m: &'static Mock = Box::leak(Box::default());
+        let slot = PinnedCallSlot::new(mock_call(m), CallbackState::new(Arc::clone(&state)));
+        let callback = slot.release_once();
+        slot.submit();
+        slot.cancel();
+        assert!(slot.release_once().is_none());
+        assert_eq!(Arc::strong_count(&state), 2);
+        drop(callback);
+        assert_eq!(Arc::strong_count(&state), 1);
+        drop(slot);
+        drop(PinnedCallSlot::new(mock_call(m), CallbackState::new(Arc::clone(&state))));
+        assert_eq!(Arc::strong_count(&state), 1, "the dropped call's state is still there");
+        assert_eq!(m.submitted.load(Ordering::SeqCst), 0);
+        assert_eq!(m.released.load(Ordering::SeqCst), 2);
+    }
+
+    /// [SPEC INTERFACE l.2005, l.2035-2041] The state of a report's completion is freed once: by the completion
+    /// of a report that was submitted, else by the release. One prepared while its set is swept is released.
+    #[test]
+    fn a_report_frees_its_completions_state() {
+        use crate::abi::{LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION, LogosRuntimeControlVtable};
+        use std::ffi::c_char;
+
+        unsafe extern "C" fn prepare(
+            rc: *const LogosRuntimeControlBinding,
+            _: *const c_char,
+            _: *const u8,
+            _: usize,
+            _: *const LogosAsyncOptions,
+            callbacks: *const LogosAsyncCallbacks,
+            out: *mut LogosAsyncCall,
+        ) -> LogosResult {
+            // SAFETY: the SDK's pointers, and the test's mock.
+            unsafe {
+                let m = &*(*rc).state.cast::<Mock>();
+                *m.callbacks.lock().unwrap() = Some(callbacks.read());
+                if let Some(set) = &m.sweeps {
+                    set.sweep();
+                }
+                out.write(LogosAsyncCall { vtable: &CALL, state: (*rc).state });
+            }
+            LogosResult::OK
+        }
+        static CONTROL: LogosRuntimeControlVtable = LogosRuntimeControlVtable {
+            abi_version: LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION,
+            struct_size: size_of::<LogosRuntimeControlVtable>(),
+            call: None,
+            release_response: None,
+            subscribe: None,
+            unsubscribe: None,
+            materialize_route: None,
+            connect_remote: None,
+            release: None,
+            prepare_call: Some(prepare),
+            observe_subscription_end: None,
+        };
+
+        for swept in [false, true] {
+            let releases = Arc::new(ReleaseSet::new());
+            let sweeps = swept.then(|| Arc::clone(&releases));
+            let m: &'static Mock = Box::leak(Box::new(Mock { sweeps, ..Mock::default() }));
+            let state = (&raw const *m).cast_mut().cast::<c_void>();
+            let rc = LogosRuntimeControlBinding { vtable: &CONTROL, state };
+            // The completion's state holds this.
+            let handoff: HandoffFn = Arc::new(|_| false);
+            let service = Arc::new(ServiceThread::new("report"));
+            // SAFETY: `rc` outlives the call.
+            unsafe { submit_report_failure("m", &rc, "a reason", &releases, &handoff, &service) };
+            releases.sweep();
+            assert_eq!(m.submitted.load(Ordering::SeqCst), usize::from(!swept));
+            assert_eq!(m.released.load(Ordering::SeqCst), 1);
+            assert_eq!(Arc::strong_count(&handoff), 1, "the completion's state is still there");
+        }
+    }
+
     #[test]
     fn deferred_report_failure_runs_on_service_thread_outside_rc_end_callback() {
         use crate::abi::{LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION, LogosRuntimeControlVtable};
         use crate::service::RcEndCallbackGuard;
         use std::ffi::c_char;
-        use std::sync::atomic::AtomicUsize;
 
         static PREP_COUNT: AtomicUsize = AtomicUsize::new(0);
         static SUB_COUNT: AtomicUsize = AtomicUsize::new(0);

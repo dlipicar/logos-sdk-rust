@@ -17,7 +17,7 @@ use crate::executor::{Poster, is_on_any_module_thread};
 use crate::failure::{ErrorCode, Failure};
 use crate::panic::{self, FAILED_MESSAGE, FailState};
 use crate::provider::{Event, Services, check_runtime_control, read_status};
-use crate::report::{HandoffFn, ReleaseSet};
+use crate::report::{CallbackState, HandoffFn, ReleaseSet};
 use crate::runtime_control::logos::runtime::RouteId;
 use crate::runtime_control::logos::runtime_control::{
     CloseRouteRequest, CloseRouteResponse, EstablishRouteRequest, EstablishRouteResponse,
@@ -204,7 +204,6 @@ struct PreparedCallInner {
     call_id: u64,
     releases: Arc<ReleaseSet>,
     handoff: HandoffFn,
-    submitted: AtomicBool,
     released: AtomicBool,
 }
 
@@ -220,6 +219,7 @@ struct PreparedCallInner {
 ///
 /// Dropping it releases it, and the release of a submitted call cancels the call if it has no outcome
 /// yet (IF l.2041): the provider may never get it. Keep it until its completion ran, or until `destroy`.
+/// The release of a call that was never submitted drops its handler unrun.
 pub struct PreparedCall {
     inner: Arc<PreparedCallInner>,
 }
@@ -236,9 +236,6 @@ impl PreparedCall {
     /// Returning says nothing about the outcome, and dropping the call before its completion ran cancels
     /// it (IF l.2041).
     pub fn submit(&self) {
-        if self.inner.submitted.swap(true, Ordering::SeqCst) {
-            return;
-        }
         self.inner.releases.submit_id(self.inner.call_id);
     }
 
@@ -1167,11 +1164,11 @@ impl Route {
         let _operation = self.inner.begin_operation()?;
         let preparing = self.inner.releases.prepare()?;
         let call_id = preparing.id;
-        let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+        let callback = CallbackState::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.inner.fail),
             on_done,
-        }));
+        });
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncOptions>(),
@@ -1182,7 +1179,7 @@ impl Route {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncCallbacks>(),
             complete: Some(consumer_complete_trampoline),
-            user_data: cb_ptr.cast::<c_void>(),
+            user_data: callback.user_data(),
         };
         let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
         // SAFETY: `self.inner.raw` passed `check_route_handle`.
@@ -1200,8 +1197,6 @@ impl Route {
             )
         };
         if r.code != ErrorCode::Ok.raw() {
-            // SAFETY: `prepare_call` failed, so completion will never fire.
-            unsafe { drop(Box::from_raw(cb_ptr)) };
             // SAFETY: reading returned status.
             return match unsafe { read_status(r) } {
                 Ok(()) => Err(Failure::module("prepare_call failed")),
@@ -1209,22 +1204,13 @@ impl Route {
             };
         }
         // SAFETY: validating returned `raw_call`.
-        if let Err(f) = unsafe { check_async_call_vtable(&raw_call) } {
-            // SAFETY: malformed handle, reclaim completion box.
-            unsafe { drop(Box::from_raw(cb_ptr)) };
-            return Err(f);
-        }
-        if let Err(f) = preparing.register(raw_call) {
-            // SAFETY: the call was released unsubmitted, so its completion never runs.
-            unsafe { drop(Box::from_raw(cb_ptr)) };
-            return Err(f);
-        }
+        unsafe { check_async_call_vtable(&raw_call)? };
+        preparing.register(raw_call, callback)?;
         Ok(PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id,
                 releases: Arc::clone(&self.inner.releases),
                 handoff: Arc::clone(&self.inner.handoff),
-                submitted: AtomicBool::new(false),
                 released: AtomicBool::new(false),
             }),
         })
@@ -1695,11 +1681,11 @@ impl RouteSet {
             .map_err(|_| Failure::new(ErrorCode::InvalidParams, "method contains NUL"))?;
         let preparing = self.core.releases.prepare()?;
         let call_id = preparing.id;
-        let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+        let callback = CallbackState::new(CompletionBox {
             call_id,
             fail: Arc::clone(&self.core.fail),
             on_done: OnDone::Handler(Box::new(on_done)),
-        }));
+        });
         let opts = LogosAsyncOptions {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncOptions>(),
@@ -1710,7 +1696,7 @@ impl RouteSet {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncCallbacks>(),
             complete: Some(consumer_complete_trampoline),
-            user_data: cb_ptr.cast::<c_void>(),
+            user_data: callback.user_data(),
         };
         let mut raw_call = LogosAsyncCall { vtable: std::ptr::null(), state: std::ptr::null_mut() };
         // SAFETY: `self.rc()` passed `check_runtime_control`.
@@ -1728,8 +1714,6 @@ impl RouteSet {
             )
         };
         if r.code != ErrorCode::Ok.raw() {
-            // SAFETY: `prepare_call` failed, reclaim completion box.
-            unsafe { drop(Box::from_raw(cb_ptr)) };
             // SAFETY: reading returned status.
             return match unsafe { read_status(r) } {
                 Ok(()) => Err(Failure::module("Runtime Control prepare_call failed")),
@@ -1737,22 +1721,13 @@ impl RouteSet {
             };
         }
         // SAFETY: validating returned `raw_call`.
-        if let Err(f) = unsafe { check_async_call_vtable(&raw_call) } {
-            // SAFETY: malformed handle, reclaim completion box.
-            unsafe { drop(Box::from_raw(cb_ptr)) };
-            return Err(f);
-        }
-        if let Err(f) = preparing.register(raw_call) {
-            // SAFETY: the call was released unsubmitted, so its completion never runs.
-            unsafe { drop(Box::from_raw(cb_ptr)) };
-            return Err(f);
-        }
+        unsafe { check_async_call_vtable(&raw_call)? };
+        preparing.register(raw_call, callback)?;
         Ok(PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id,
                 releases: Arc::clone(&self.core.releases),
                 handoff: Arc::clone(&self.handoff),
-                submitted: AtomicBool::new(false),
                 released: AtomicBool::new(false),
             }),
         })
@@ -2160,14 +2135,14 @@ mod tests {
         let preparing = rels.prepare().unwrap();
         let id1 = preparing.id;
         CASE_1.store(id1, Ordering::SeqCst);
-        let cb_ptr = Box::into_raw(Box::new(CompletionBox {
+        let callback = CallbackState::new(CompletionBox {
             fail: Arc::new(FailState::new()),
             call_id: id1,
             on_done: OnDone::Handler(Box::new(move |_res| {
                 // Dropping the PreparedCall INSIDE its own completion must hand off release!
                 let _ = holder_cb.lock().unwrap().take();
             })),
-        }));
+        });
         let raw1 = LogosAsyncCall {
             vtable: &M_VT,
             state: Box::into_raw(Box::new(MockCall {
@@ -2175,19 +2150,18 @@ mod tests {
                     abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
                     struct_size: size_of::<LogosAsyncCallbacks>(),
                     complete: Some(consumer_complete_trampoline),
-                    user_data: cb_ptr.cast::<c_void>(),
+                    user_data: callback.user_data(),
                 },
                 complete_inline_on_submit: true,
             }))
             .cast::<c_void>(),
         };
-        preparing.register(raw1).unwrap();
+        preparing.register(raw1, callback).unwrap();
         let pc1 = PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id: id1,
                 releases: Arc::clone(&rels),
                 handoff: Arc::clone(&ho),
-                submitted: AtomicBool::new(false),
                 released: AtomicBool::new(false),
             }),
         };
@@ -2211,13 +2185,12 @@ mod tests {
             }))
             .cast::<c_void>(),
         };
-        preparing.register(raw2).unwrap();
+        preparing.register(raw2, CallbackState::new(())).unwrap();
         let pc2 = PreparedCall {
             inner: Arc::new(PreparedCallInner {
                 call_id: id2,
                 releases: Arc::clone(&rels),
                 handoff: Arc::clone(&ho),
-                submitted: AtomicBool::new(false),
                 released: AtomicBool::new(false),
             }),
         };
@@ -3274,6 +3247,12 @@ mod tests {
         completed: Condvar,
         /// The completion runs inside `submit`.
         inline: AtomicBool,
+        /// The release of a submitted call that has no outcome makes its completion (IF l.2041).
+        completes_in_release: AtomicBool,
+        submissions: AtomicUsize,
+        in_submit: AtomicBool,
+        /// The release began inside a submission.
+        overlapped: AtomicBool,
         releases_begun: AtomicUsize,
         released: AtomicUsize,
         /// What a release runs before it returns.
@@ -3288,10 +3267,14 @@ mod tests {
     impl MockCall {
         /// The Runtime completes the call, on this thread.
         fn complete(&self) {
-            let Some(callbacks) = self.callbacks.lock().unwrap().take() else {
-                return;
+            let callbacks = {
+                let mut completing = self.completing.lock().unwrap();
+                let Some(callbacks) = self.callbacks.lock().unwrap().take() else {
+                    return;
+                };
+                *completing = true;
+                callbacks
             };
-            *self.completing.lock().unwrap() = true;
             // SAFETY: the call's one completion.
             unsafe {
                 callbacks.complete.unwrap()(
@@ -3315,9 +3298,13 @@ mod tests {
     unsafe extern "C" fn mock_submit(call: *mut LogosAsyncCall) {
         // SAFETY: a test's call.
         let c = unsafe { mock_call_state(call) };
+        c.submissions.fetch_add(1, Ordering::SeqCst);
+        c.in_submit.store(true, Ordering::SeqCst);
         if c.inline.load(Ordering::SeqCst) {
             c.complete();
         }
+        (0..20).for_each(|_| std::thread::yield_now());
+        c.in_submit.store(false, Ordering::SeqCst);
     }
 
     unsafe extern "C" fn mock_cancel(_: *mut LogosAsyncCall) {}
@@ -3326,8 +3313,13 @@ mod tests {
         // SAFETY: a test's call.
         let c = unsafe { mock_call_state(call) };
         c.releases_begun.fetch_add(1, Ordering::SeqCst);
+        c.overlapped.fetch_or(c.in_submit.load(Ordering::SeqCst), Ordering::SeqCst);
         if let Some(f) = c.in_release.lock().unwrap().take() {
             f();
+        }
+        let submitted = c.submissions.load(Ordering::SeqCst) > 0;
+        if submitted && c.completes_in_release.load(Ordering::SeqCst) {
+            c.complete();
         }
         let mut g = c.completing.lock().unwrap();
         while *g {
@@ -3386,24 +3378,23 @@ mod tests {
         let c: &'static MockCall = Box::leak(Box::default());
         let preparing = set.core.releases.prepare().unwrap();
         let call_id = preparing.id;
-        let user_data = Box::into_raw(Box::new(CompletionBox {
+        let callback = CallbackState::new(CompletionBox {
             call_id,
             fail: Arc::clone(&set.core.fail),
             on_done: OnDone::Handler(Box::new(on_done)),
-        }));
+        });
         *c.callbacks.lock().unwrap() = Some(LogosAsyncCallbacks {
             abi_version: LOGOS_ASYNC_CALL_ABI_VERSION,
             struct_size: size_of::<LogosAsyncCallbacks>(),
             complete: Some(consumer_complete_trampoline),
-            user_data: user_data.cast::<c_void>(),
+            user_data: callback.user_data(),
         });
         let state = (&raw const *c).cast_mut().cast::<c_void>();
-        preparing.register(LogosAsyncCall { vtable: &MOCK_CALL, state }).unwrap();
+        preparing.register(LogosAsyncCall { vtable: &MOCK_CALL, state }, callback).unwrap();
         let inner = PreparedCallInner {
             call_id,
             releases: Arc::clone(&set.core.releases),
             handoff: Arc::clone(&set.handoff),
-            submitted: AtomicBool::new(false),
             released: AtomicBool::new(false),
         };
         (PreparedCall { inner: Arc::new(inner) }, c)
@@ -3651,6 +3642,175 @@ mod tests {
         assert_eq!(c.released.load(Ordering::SeqCst), 1);
         assert_eq!(m.released.load(Ordering::SeqCst), 1);
         assert_eq!(Arc::strong_count(&state), 1, "the callback's state is still there");
+    }
+
+    /// A marked value that a completion handler captures. It counts how often it was erased, which the drop
+    /// of the handler does.
+    struct Captured(Arc<AtomicUsize>);
+
+    impl Wipe for Captured {
+        fn wipe(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A call on the Runtime Control binding of a leaked set, whose handler holds a [`Captured`] and counts
+    /// that it ran: the set, the call, the Runtime's side of it, the erased and the runs.
+    type Counted =
+        (&'static RouteSet, PreparedCall, &'static MockCall, Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+    fn counted_call() -> Counted {
+        let (set, _route, _) = leaked_set();
+        let prepares = rc_prepares(set);
+        *prepares.during.lock().unwrap() = Some(Box::new(|| {}));
+        let (erased, runs) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+        let (captured, ran) = (Sensitive::new(Captured(Arc::clone(&erased))), Arc::clone(&runs));
+        let on_done = move |_| {
+            let _captured = captured;
+            ran.fetch_add(1, Ordering::SeqCst);
+        };
+        let call = set.prepare_rc_raw("ping", &[0xA0], None, on_done).unwrap();
+        let c = prepares.made.lock().unwrap()[0];
+        (set, call, c, erased, runs)
+    }
+
+    /// [SPEC INTERFACE l.2035, l.2041] The completion of a call that was never submitted does not run. The
+    /// call's release frees the handler, and not before it returned.
+    #[test]
+    fn the_release_of_an_unsubmitted_call_frees_its_handler() {
+        type Release = fn(&'static RouteSet, PreparedCall);
+        let releases: [(&str, Release); 6] = [
+            ("a drop", |_, call| drop(call)),
+            ("release", |_, call| {
+                call.release();
+                call.release();
+            }),
+            ("a cancelled call's drop", |_, call| {
+                call.cancel();
+                drop(call);
+            }),
+            ("the release that a completion hands off", |set, call| {
+                {
+                    let _mark = CompletionGuard::enter(call.inner.call_id);
+                    drop(call);
+                }
+                set.core.service.shutdown_and_join();
+            }),
+            ("a close's sweep", |set, call| {
+                set.close();
+                drop(call);
+            }),
+            ("destroy", |set, call| {
+                end_the_instance(&set.core.fail);
+                drop(call);
+            }),
+        ];
+        for (path, release) in releases {
+            let (set, call, c, erased, runs) = counted_call();
+            let (at_release, e) = (Arc::<AtomicUsize>::default(), Arc::clone(&erased));
+            let at = Arc::clone(&at_release);
+            *c.in_release.lock().unwrap() =
+                Some(Box::new(move || at.store(1 + e.load(Ordering::SeqCst), Ordering::SeqCst)));
+            assert_eq!(erased.load(Ordering::SeqCst), 0, "{path}");
+            release(set, call);
+            assert_eq!(c.released.load(Ordering::SeqCst), 1, "{path}");
+            assert_eq!(
+                at_release.load(Ordering::SeqCst),
+                1,
+                "{path}: freed before the release returned"
+            );
+            assert_eq!(erased.load(Ordering::SeqCst), 1, "{path}: the handler was not freed once");
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "{path}");
+        }
+    }
+
+    /// [SPEC INTERFACE l.2008] A submitted call's completion owns the handler, and no release frees it: not
+    /// when the Runtime refused the call inside `submit`, and not when the release comes first.
+    #[test]
+    fn the_completion_of_a_submitted_call_frees_its_handler() {
+        for inline in [true, false] {
+            let (_set, call, c, erased, runs) = counted_call();
+            c.inline.store(inline, Ordering::SeqCst);
+            call.submit();
+            call.submit();
+            assert_eq!(c.submissions.load(Ordering::SeqCst), 1);
+            assert_eq!(erased.load(Ordering::SeqCst), usize::from(inline));
+            drop(call);
+            assert_eq!(c.released.load(Ordering::SeqCst), 1);
+            assert_eq!(erased.load(Ordering::SeqCst), usize::from(inline), "the release freed it");
+            c.complete();
+            assert_eq!(erased.load(Ordering::SeqCst), 1);
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// [SPEC INTERFACE l.2035-2041] Whichever of a submission and a release comes first, the handler is freed
+    /// once: by its completion when the Runtime got the call, else by the release.
+    #[test]
+    fn a_submission_and_a_release_at_once_free_the_handler_once() {
+        for round in 0..400 {
+            let (set, call, c, erased, runs) = counted_call();
+            c.inline.store(round % 2 == 0, Ordering::SeqCst);
+            c.completes_in_release.store(true, Ordering::SeqCst);
+            let ready = AtomicUsize::new(0);
+            let start = || {
+                ready.fetch_add(1, Ordering::SeqCst);
+                while ready.load(Ordering::SeqCst) < 2 {
+                    std::hint::spin_loop();
+                }
+            };
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    start();
+                    call.submit();
+                });
+                s.spawn(|| {
+                    start();
+                    match round % 4 {
+                        0 | 1 => call.release(),
+                        _ => set.close(),
+                    }
+                });
+            });
+            assert_eq!(c.released.load(Ordering::SeqCst), 1);
+            assert_eq!(erased.load(Ordering::SeqCst), 1);
+            assert_eq!(runs.load(Ordering::SeqCst), c.submissions.load(Ordering::SeqCst));
+            assert!(!c.overlapped.load(Ordering::SeqCst), "released inside the submission");
+        }
+    }
+
+    /// What the handler captures may hold the last reference to the route set, or close it. No close waits
+    /// for that: it may be the one that this one waits for.
+    #[test]
+    fn a_freed_handler_may_close_the_set() {
+        let (set, _route, m) = owned_set();
+        let last = Arc::new(Mutex::new(None::<RouteSet>));
+        let held = Arc::clone(&last);
+        let (call, c) = mock_prepare_on(&set, move |_| drop(held));
+        *last.lock().unwrap() = Some(set);
+        drop(last);
+        assert_eq!(on_a_thread(|| drop(call)).recv_timeout(HUNG), Ok(()), "it hangs");
+        assert_eq!(c.released.load(Ordering::SeqCst), 1);
+        assert_eq!(m.released.load(Ordering::SeqCst), 1, "the set is still open");
+
+        struct Closes(&'static RouteSet, std::sync::mpsc::Sender<()>);
+        impl Drop for Closes {
+            fn drop(&mut self) {
+                self.1.send(()).unwrap();
+                until("the first close did not begin", || self.0.core.is_closed());
+                self.0.close();
+            }
+        }
+        let (set, _route, m) = leaked_set();
+        let (freeing_tx, freeing) = std::sync::mpsc::channel();
+        let closes = Closes(set, freeing_tx);
+        let (call, _) = mock_prepare_on(set, move |_| drop(closes));
+        let release = on_a_thread(|| drop(call));
+        freeing.recv_timeout(HUNG).expect("the handler was not freed");
+        let first = on_a_thread(|| set.close());
+        assert_eq!(release.recv_timeout(HUNG), Ok(()), "the two wait for each other");
+        assert_eq!(first.recv_timeout(HUNG), Ok(()));
+        assert_eq!(m.released.load(Ordering::SeqCst), 1);
     }
 
     /// [SPEC INTERFACE l.1956-1961] A close inside a handler cannot wait for that handler. A later one from

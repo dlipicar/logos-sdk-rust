@@ -218,6 +218,8 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
 - Keep a submitted `PreparedCall` until its completion ran, or until `destroy`. Dropping it releases it, and
   that cancels a call that has no outcome yet (IF l.2041): a call that is submitted and dropped at once may
   never reach its provider. An `AsyncCall<T>` is cancelled the same way when its future is dropped.
+- The handler of a call that was never submitted does not run (IF l.2035). The call's release drops it, and with
+  it what it captured, on the thread that releases the call: yours, or the one that closes the set.
 - `PreparedCall` and `AsyncCall<T>` handle all four INTERFACE §2.9.1 release cases automatically
   (including dropping inside a completion callback via hand-off, wiping unconsumed marked results,
   and sweeping forgotten calls on `RouteSet::close()`).

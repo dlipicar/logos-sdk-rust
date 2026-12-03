@@ -140,7 +140,9 @@ fn destroy_waits_for_a_detached_threads_use() {
         let runtime = inst.runtime;
         inst.dispatch("lend");
         let lent: Lent = runtime.lent();
-        let call = lent.1.prepare_rc_raw("probe", &[0xA0], None, |_| {}).unwrap();
+        let state = Arc::new(());
+        let held = Arc::clone(&state);
+        let call = lent.1.prepare_rc_raw("probe", &[0xA0], None, move |_| drop(held)).unwrap();
         *runtime.holds.lock().unwrap() = Some(operation);
         let (l, (tx, job)) = (lent.clone(), mpsc::channel());
         std::thread::spawn(move || {
@@ -153,6 +155,7 @@ fn destroy_waits_for_a_detached_threads_use() {
         within(&job, operation);
         let log = runtime.log.lock().unwrap().clone();
         assert_eq!(log, ["author's destroy", "release"], "{operation}");
+        assert_eq!(Arc::strong_count(&state), 1, "the unsubmitted call's handler is still there");
         assert_eq!(use_(&lent).unwrap_err().code(), ErrorCode::NotReady, "{operation}");
         drop((call, lent));
         assert_eq!(runtime.late_uses.load(Ordering::SeqCst), 0, "{operation}");
