@@ -595,6 +595,8 @@ unsafe fn submit_report_failure_now(
     let Some(prepare_call) = (unsafe { (*vtable).prepare_call }) else {
         return;
     };
+    // Refused once the set is swept. Nobody gets here then: a direct report runs inside a use, which destroy
+    // waits for before it sweeps, and a deferred one on the service thread, which it joins first.
     let Ok(preparing) = releases.prepare() else {
         return;
     };

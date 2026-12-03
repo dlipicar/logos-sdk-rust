@@ -858,9 +858,17 @@ impl ConfinedServices {
     /// Destroy does not wait for what the module does with it.
     pub fn runtime_control(&self) -> *const LogosRuntimeControlBinding {
         match self.inner.fail_state.bindings.begin_use() {
-            Ok(_) => self.inner.runtime_control as *const LogosRuntimeControlBinding,
+            Ok(binding) => self.runtime_control_in(&binding),
             Err(_) => std::ptr::null(),
         }
+    }
+
+    /// The pointer for a use that has begun.
+    pub(crate) fn runtime_control_in(
+        &self,
+        _: &BindingUse<'_>,
+    ) -> *const LogosRuntimeControlBinding {
+        self.inner.runtime_control as *const LogosRuntimeControlBinding
     }
 
     /// Returns a `Send + Clone` [`Poster`] for posting closures onto the module thread (G440).

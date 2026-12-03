@@ -162,6 +162,35 @@ fn destroy_waits_for_a_detached_threads_use() {
     }
 }
 
+/// A route set that is made while destroy ends the uses is made or refused as every use is, whichever comes
+/// first.
+#[test]
+fn a_set_made_at_destroy_is_refused_as_a_use_is() {
+    for _ in 0..400 {
+        let inst = ProbeInstance::new(&BINDING);
+        inst.dispatch("lend");
+        let (services, _set): Lent = inst.runtime.lent();
+        let (tx, made) = mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let made = RouteSet::new(services.clone()).map(drop).map_err(|f| f.code());
+                tx.send(made).unwrap();
+                if made.is_err() {
+                    break;
+                }
+            }
+        });
+        assert_eq!(within(&made, "the first set"), Ok(()));
+        drop(inst);
+        let refused = loop {
+            if let Err(code) = within(&made, "the refusal") {
+                break code;
+            }
+        };
+        assert_eq!(refused, ErrorCode::NotReady);
+    }
+}
+
 /// Nor does a use begin after an `init` that failed.
 #[test]
 fn a_failed_init_ends_the_uses() {

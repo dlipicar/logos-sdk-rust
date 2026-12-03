@@ -655,6 +655,33 @@ fn destroy_waits_for_a_detached_jobs_operation() {
     }
 }
 
+/// A route set that is made while destroy ends the uses is made or refused as every use is, whichever comes
+/// first.
+#[test]
+fn a_set_made_at_destroy_is_refused_as_a_use_is() {
+    for _ in 0..400 {
+        let (inst, _, Lent { services, .. }) = lending();
+        let (tx, made) = mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let made = RouteSet::new_confined(&services).map(drop).map_err(|f| f.code());
+                tx.send(made).unwrap();
+                if made.is_err() {
+                    break;
+                }
+            }
+        });
+        assert_eq!(within(&made, "the first set"), Ok(()));
+        drop(inst);
+        let refused = loop {
+            if let Err(code) = within(&made, "the refusal") {
+                break code;
+            }
+        };
+        assert_eq!(refused, ErrorCode::NotReady);
+    }
+}
+
 /// The end of the uses is the instance's: while destroy waits for one, none begins on a route that is not
 /// released yet.
 #[test]

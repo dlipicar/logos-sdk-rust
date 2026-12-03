@@ -116,9 +116,17 @@ impl Services {
     /// destroyed. `_MODULE_destroy` does not wait for what the module does with it.
     pub fn runtime_control(&self) -> *const LogosRuntimeControlBinding {
         match self.fail.bindings.begin_use() {
-            Ok(_) => self.runtime_control,
+            Ok(binding) => self.runtime_control_in(&binding),
             Err(_) => std::ptr::null(),
         }
+    }
+
+    /// The pointer for a use that has begun.
+    pub(crate) fn runtime_control_in(
+        &self,
+        _: &BindingUse<'_>,
+    ) -> *const LogosRuntimeControlBinding {
+        self.runtime_control
     }
 
     /// Whether the Runtime supplied an instance-wide publish callback.

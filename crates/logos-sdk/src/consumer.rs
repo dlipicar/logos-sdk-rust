@@ -1536,8 +1536,8 @@ impl RouteSet {
     /// Creates a `RouteSet` over a shared-mode module's [`Services`].
     pub fn new(services: Services) -> Result<Self, Failure> {
         let fail = services.fail_state();
-        let _binding = fail.bindings.begin_use()?;
-        let rc = services.runtime_control();
+        let binding = fail.bindings.begin_use()?;
+        let rc = services.runtime_control_in(&binding);
         // SAFETY: validating Runtime Control binding.
         unsafe { check_runtime_control(rc)? };
         let service = Arc::new(ServiceThread::new("routeset"));
@@ -1549,8 +1549,8 @@ impl RouteSet {
     /// Creates a `RouteSet` over a confined-mode module's [`ConfinedServices`].
     pub fn new_confined(services: &ConfinedServices) -> Result<Self, Failure> {
         let fail = services.fail_state();
-        let _binding = fail.bindings.begin_use()?;
-        let rc = services.runtime_control();
+        let binding = fail.bindings.begin_use()?;
+        let rc = services.runtime_control_in(&binding);
         // SAFETY: validating Runtime Control binding.
         unsafe { check_runtime_control(rc)? };
         let poster: Poster = services.poster();

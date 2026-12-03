@@ -203,6 +203,8 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   may wait for it.
 - **`destroy` closes every set that is still open**, and waits for the handlers that closed or dropped theirs. Do
   not count on it: its handlers then run after your `destroy` and your `Drop`.
+- A set that is closed and dropped only inside its own handlers stays with the instance until `destroy`: a small
+  record and one ended thread for each such set.
 - A close ends the set's preparations too: it waits for those on other threads, and a call prepared meanwhile is
   released unsubmitted and refused with `NOT_READY`.
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events

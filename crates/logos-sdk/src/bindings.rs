@@ -8,6 +8,7 @@ use crate::consumer::SetCore;
 use crate::failure::{ErrorCode, Failure};
 use crate::report::ReleaseSet;
 use crate::service::ServiceThread;
+use std::marker::PhantomData;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::ThreadId;
 
@@ -35,8 +36,9 @@ struct State {
     waits: bool,
 }
 
-/// One use, over when dropped.
-pub(crate) struct BindingUse<'a>(&'a Bindings);
+/// One use, over when dropped. It is not `Send`, for it must be dropped on the thread that began it, whose entry
+/// it takes out.
+pub(crate) struct BindingUse<'a>(&'a Bindings, PhantomData<*const ()>);
 
 impl Drop for BindingUse<'_> {
     fn drop(&mut self) {
@@ -74,7 +76,7 @@ impl Bindings {
             return Err(Failure::new(ErrorCode::NotReady, "module instance is being destroyed"));
         }
         g.uses.push(std::thread::current().id());
-        Ok(BindingUse(self))
+        Ok(BindingUse(self, PhantomData))
     }
 
     /// Whether this thread is inside a use, whose end destroy or a close may be waiting for.
@@ -133,6 +135,18 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    /// A use stays on its thread. This does not compile when a use is `Send`: then both impls fit.
+    #[test]
+    fn a_use_is_not_send() {
+        trait OneFits<T> {
+            fn fits() {}
+        }
+        struct IfSend;
+        impl<T: ?Sized> OneFits<()> for T {}
+        impl<T: ?Sized + Send> OneFits<IfSend> for T {}
+        <BindingUse<'static> as OneFits<_>>::fits();
+    }
 
     /// [SPEC INTERFACE l.1956-1961] Destroy waits for the uses in progress, its own thread's excepted, and no
     /// other begins.
