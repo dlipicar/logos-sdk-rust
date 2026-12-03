@@ -172,16 +172,25 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
 - A route's event handlers and end handlers may not operate on that route (`NOT_READY`), except that an
   event handler may unsubscribe its own subscription. To end another one, do it after the handler
   returned (IF l.1937).
-- **Do not close a `RouteSet`, or drop the last reference to it, inside an event or end handler of one of its
-  routes** (IF l.1485). Close it in your `destroy`, and give a handler a `Weak` of it. What the SDK does:
-  - `Route::release()` there is deferred: the set's service thread runs it, or a confined module's module
-    thread. Dropping a `Route` releases nothing, because its set keeps the route until `close()`.
-  - `RouteSet::close()`, which a set's drop runs, is neither refused nor deferred. In an event handler or a
-    subscription's end handler it releases the routes at once, and does not wait for the handler it runs in.
-    A later `close()`, the one in your `destroy` included, returns at once, so `_MODULE_destroy` may return
-    while that handler still runs.
+- **Do not close a `RouteSet`, or drop the last reference to it, inside an event, end or completion handler of
+  one of its routes or calls** (IF l.1485, l.2043). Call its `close()` in your `destroy`, and give a handler a
+  `Weak` of it. What the SDK does:
+  - `Route::release()` in an event or end handler is deferred: the set's service thread runs it, or a confined
+    module's module thread. Dropping a `Route` releases nothing, because its set keeps the route until
+    `close()`.
+  - `RouteSet::close()`, which a set's drop runs, is neither refused nor deferred in an event handler or a
+    subscription's end handler. It releases the routes at once, and does not wait for the handler it runs in. A
+    later `close()` from outside waits for that handler. The one inside may wait forever when a release of the
+    handler's route is already under way, a deferred one included.
   - In a route's end handler, which runs inside the Runtime's callback, it is undefined: the Runtime's release
     waits for active callbacks, and may wait for this one forever.
+  - In a completion handler of one of the set's own calls it is refused: one line on standard error says so,
+    nothing has changed, and a later `close()` from outside does it all [IMPL]. The last reference dropped there
+    leaves the close to a thread of its own, which nobody waits for, your `destroy` included.
+- **Every `close()` waits** for the set's handlers and completions, and a later one for the first one's end. So
+  call none while you hold a lock that a handler or a completion takes, nor inside a provider handler that a
+  synchronous call on one of the set's routes waits for. A later `close()` inside a handler or a completion, or
+  on the first one's own thread, returns at once, because the first may wait for it.
 - Every subscription enforces G339's **1024-event** delivery bound: exceeding 1024 waiting events
   drains queued events and ends the subscription with `MODULE_ERROR`.
 - A successful unsubscription discards the events that are still queued (IF l.1408): no handler of that
