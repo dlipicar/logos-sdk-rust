@@ -3729,7 +3729,7 @@ mod tests {
         (set, call, c, erased, runs)
     }
 
-    /// [SPEC INTERFACE l.2035, l.2041] The completion of a call that was never submitted does not run. The
+    /// [SPEC INTERFACE l.2040, l.2045] The completion of a call that was never submitted does not run. The
     /// call's release frees the handler, and not before it returned.
     #[test]
     fn the_release_of_an_unsubmitted_call_frees_its_handler() {
@@ -3779,7 +3779,7 @@ mod tests {
         }
     }
 
-    /// [SPEC INTERFACE l.2008] A submitted call's completion owns the handler, and no release frees it: not
+    /// [SPEC INTERFACE l.2010] A submitted call's completion owns the handler, and no release frees it: not
     /// when the Runtime refused the call inside `submit`, and not when the release comes first.
     #[test]
     fn the_completion_of_a_submitted_call_frees_its_handler() {
@@ -3799,7 +3799,7 @@ mod tests {
         }
     }
 
-    /// [SPEC INTERFACE l.2035-2041] Whichever of a submission and a release comes first, the handler is freed
+    /// [SPEC INTERFACE l.2010, l.2040] Whichever of a submission and a release comes first, the handler is freed
     /// once: by its completion when the Runtime got the call, else by the release.
     #[test]
     fn a_submission_and_a_release_at_once_free_the_handler_once() {

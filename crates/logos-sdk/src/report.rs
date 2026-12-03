@@ -37,7 +37,7 @@ pub type HandoffFn = Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> bool + Se
 
 /// What a prepared call's completion callback gets as its `user_data`, a `Box`'s pointer. The completion of a
 /// submitted call takes it back. Dropped, this frees it: for a call whose completion never runs, which is one
-/// that was not prepared, or that was released unsubmitted [SPEC INTERFACE l.2035, l.2041].
+/// that was not prepared, or that was released unsubmitted [SPEC INTERFACE l.2040, l.2045].
 pub(crate) struct CallbackState {
     user_data: *mut c_void,
     free: unsafe fn(*mut c_void),
@@ -109,7 +109,7 @@ impl PinnedCallSlot {
     }
 
     /// Submits the call, once. From here on its completion runs, whatever becomes of the submission
-    /// [SPEC INTERFACE l.2008].
+    /// [SPEC INTERFACE l.2010].
     fn submit(&self) {
         let submit_fn = {
             let mut g = match self.state.lock() {
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(m.released.load(Ordering::SeqCst), 2);
     }
 
-    /// [SPEC INTERFACE l.2005, l.2035-2041] The state of a report's completion is freed once: by the completion
+    /// [SPEC INTERFACE l.2005, l.2010, l.2040] The state of a report's completion is freed once: by the completion
     /// of a report that was submitted, else by the release. One prepared while its set is swept is released.
     #[test]
     fn a_report_frees_its_completions_state() {
