@@ -463,15 +463,17 @@ impl<Resp> Future for AsyncCall<Resp> {
         let Some(waiter) = &self.waiter else {
             return Poll::Ready(Err(Failure::module("AsyncCall polled after completion")));
         };
-        let raw = {
+        // Cloned and dropped outside the lock, for either runs the author's code. The old one may be the last of a
+        // task that holds the route set: its close waits for this call's completion, which takes the lock.
+        let waker = cx.waker().clone();
+        let (raw, old) = {
             let mut g = waiter.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(r) = g.result.take() {
-                Some(r)
-            } else {
-                g.waker = Some(cx.waker().clone());
-                None
+            match g.result.take() {
+                Some(r) => (Some(r), None),
+                None => (None, g.waker.replace(waker)),
             }
         };
+        drop(old);
         let Some(raw) = raw else {
             return Poll::Pending;
         };
@@ -1989,6 +1991,9 @@ impl SetCore {
     /// completion of one of its calls, for an operation that re-entered the module, or for its service
     /// thread. Which set the handler, completion or operation belongs to is not asked: the first close has
     /// taken the routes by then, and `destroy` never runs inside one.
+    ///
+    /// It asks this instance's uses and this set's service thread, so it is narrower than the thread-wide rule of a
+    /// call's release ([`may_be_waited_for`]): a completion can wait for a thread through any set or route.
     fn may_be_waited_for(&self) -> bool {
         ACTIVE_ROUTES.with(Marks::any)
             || is_in_any_completion()
@@ -4342,6 +4347,58 @@ mod tests {
             let expected = if submitted == 1 { Ok(()) } else { Err(ErrorCode::NotReady) };
             assert_eq!(polled, Poll::Ready(expected), "round {round}, {submitted} submissions");
             assert_eq!(c.released.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// The waker that a poll replaces may be the last of an abandoned task, which holds the last reference to the
+    /// set. The close waits for the call's completion, and that hands over its outcome under the waiter's lock.
+    #[test]
+    fn a_poll_drops_the_old_waker_outside_the_lock() {
+        struct Abandoned {
+            _set: RouteSet,
+        }
+
+        impl std::task::Wake for Abandoned {
+            fn wake(self: Arc<Self>) {
+                panic!("the second poll replaced this");
+            }
+        }
+
+        #[derive(Default)]
+        struct Counts(AtomicUsize);
+
+        impl std::task::Wake for Counts {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        for sensitive in [false, true] {
+            let (set, route, m) = owned_set();
+            *m.prepares.during.lock().unwrap() = Some(Box::new(|| {}));
+            let mut task = task(route, sensitive);
+            let abandoned = Waker::from(Arc::new(Abandoned { _set: set }));
+            assert!(task.as_mut().poll(&mut Context::from_waker(&abandoned)).is_pending());
+            drop(abandoned);
+            let c = m.prepares.made.lock().unwrap()[0];
+            // The release finds the completion begun, on a thread of the Runtime.
+            *c.in_release.lock().unwrap() = Some(Box::new(move || {
+                std::thread::spawn(|| c.complete());
+                until("no completion", || c.callbacks.lock().unwrap().is_none());
+            }));
+            let counts = Arc::new(Counts::default());
+            let waker = Waker::from(Arc::clone(&counts));
+            let polled = on_a_thread(move || {
+                let polled = task.as_mut().poll(&mut Context::from_waker(&waker));
+                (task, polled)
+            });
+            let (mut task, polled) =
+                polled.recv_timeout(HUNG).expect("the completion and the poll wait for each other");
+            assert_eq!(polled, Poll::Pending);
+            assert_eq!(m.released.load(Ordering::SeqCst), 1, "the set was not closed");
+            assert_eq!(counts.0.load(Ordering::SeqCst), 1);
+            let polled = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert_eq!(polled, Poll::Ready(Ok(())));
         }
     }
 

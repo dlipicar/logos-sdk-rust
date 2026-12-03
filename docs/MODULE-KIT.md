@@ -225,10 +225,14 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
   never reach its provider. An `AsyncCall<T>` is cancelled the same way when its future is dropped.
 - **When `release()` or the drop of a `PreparedCall` returns, its completion handler has returned** (IF l.2041,
   l.2045), also when a `close()` or another thread's `release()` came first. The same holds for the drop of an
-  `AsyncCall<T>`. So do neither while you hold a lock that the handler takes. Two exceptions:
+  `AsyncCall<T>`. So do neither while you hold a lock that the handler takes. The exceptions:
   - In the call's own completion handler the release is handed off.
-  - In another call's completion handler, in a route's event or end handler, and in an operation that re-entered
-    your module, it does not wait for a release on another thread, because that one may be waiting for it [IMPL].
+  - In some places it does not wait for a release on another thread, because that one may be waiting for it
+    [IMPL]: in another call's completion handler, in a route's event or end handler, and in an operation that
+    re-entered your module. The last one is a method or handler of your module that runs nested in your module's
+    own synchronous call, on the same thread. Its author cannot see that it does.
+  - Nor does it where a release drops a handler that held the call: the destructor of what the handler captured
+    runs inside that release.
 - The handler of a call that was never submitted does not run (IF l.2040). The call's release drops it, and with
   it what it captured, on the thread that releases the call: yours, or the one that closes the set. The handler
   of a preparation that failed is dropped on your thread, after the operation. No `close()` and no `destroy`
