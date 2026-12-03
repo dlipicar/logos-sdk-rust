@@ -459,7 +459,8 @@ mod tests {
         struct Bomb;
         impl Drop for Bomb {
             fn drop(&mut self) {
-                panic!("the payload's drop panics too");
+                // Its payload is leaked, so it is one that takes no memory, for Miri's leak check.
+                std::panic::panic_any(());
             }
         }
         let r = catch(|| std::panic::resume_unwind(Box::new(Bomb)));

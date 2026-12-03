@@ -191,8 +191,10 @@ mod tests {
 
     #[test]
     fn wipe_deep_without_recursion() {
+        // Miri's stack does not overflow, and it takes hours for the whole depth.
+        let depth = if cfg!(miri) { 1_000 } else { 200_000 };
         let mut v = Value::Bytes(vec![1, 2, 3]);
-        for _ in 0..200_000 {
+        for _ in 0..depth {
             v = Value::Array(vec![v, Value::Uint(7)]);
         }
         v.wipe();

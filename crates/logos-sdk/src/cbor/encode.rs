@@ -341,13 +341,15 @@ mod tests {
 
     #[test]
     fn deep_arrays_encode_without_recursion() {
+        // Miri's stack does not overflow, and it takes hours for the whole depth.
+        let depth = if cfg!(miri) { 1_000 } else { 100_000 };
         let mut v = Value::Uint(1);
-        for _ in 0..100_000 {
+        for _ in 0..depth {
             v = Value::Array(vec![v]);
         }
         let e = encode(&v).unwrap();
-        assert_eq!(e.len(), 100_001);
-        assert_eq!(encoded_size(&v), 100_001);
+        assert_eq!(e.len(), depth + 1);
+        assert_eq!(encoded_size(&v), depth + 1);
         v.wipe();
     }
 }

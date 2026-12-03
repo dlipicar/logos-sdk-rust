@@ -132,6 +132,7 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::leak;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -152,7 +153,7 @@ mod tests {
     #[test]
     fn the_end_waits_for_the_uses_on_other_threads() {
         const HUNG: Duration = Duration::from_secs(10);
-        let bindings: &'static Bindings = Box::leak(Box::default());
+        let bindings: &'static Bindings = leak(Bindings::default());
         let other = bindings.begin_use().unwrap();
         let (tx, ended) = mpsc::channel();
         std::thread::spawn(move || {

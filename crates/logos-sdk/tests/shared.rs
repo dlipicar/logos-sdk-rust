@@ -204,7 +204,7 @@ fn destroy_ends_a_detached_threads_wait_for_an_outcome() {
 /// first.
 #[test]
 fn a_set_made_at_destroy_is_refused_as_a_use_is() {
-    for _ in 0..400 {
+    for _ in 0..if cfg!(miri) { 10 } else { 400 } {
         let inst = ProbeInstance::new(&BINDING);
         inst.dispatch("lend");
         let (services, _set): Lent = inst.runtime.lent();

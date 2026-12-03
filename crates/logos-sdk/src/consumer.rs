@@ -2115,8 +2115,9 @@ mod tests {
     use crate::runtime_control::logos::runtime_control::{
         InventoryChangedEvent, InventoryCollection,
     };
+    use crate::tests::leak;
     use std::cell::RefCell;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
     #[test]
     fn release_cases_1_to_4_work_without_deadlock_or_leak() {
@@ -2250,7 +2251,7 @@ mod tests {
             }),
         };
         pc2.cancel();
-        std::mem::forget(pc2);
+        leak(pc2);
 
         svc.shutdown_and_join();
         rels.sweep();
@@ -2292,6 +2293,8 @@ mod tests {
         in_call: Box<dyn Fn() + Send + Sync>,
         in_release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         prepares: MockPrepares,
+        /// The route's state, which the Runtime has until the release.
+        observer: AtomicPtr<c_void>,
     }
 
     impl MockRoute {
@@ -2400,6 +2403,7 @@ mod tests {
         if let Some(f) = m.in_release.lock().unwrap().take() {
             f();
         }
+        m.observer.store(std::ptr::null_mut(), Ordering::SeqCst);
         m.released.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -2420,10 +2424,12 @@ mod tests {
     }
 
     unsafe extern "C" fn mock_observe_end(
-        _: *mut LogosRouteHandle,
+        route: *mut LogosRouteHandle,
         _: Option<crate::abi::LogosRouteEndHandler>,
-        _: *mut c_void,
+        user_data: *mut c_void,
     ) -> LogosResult {
+        // SAFETY: a test's handle.
+        unsafe { mock(route) }.observer.store(user_data, Ordering::SeqCst);
         LogosResult::OK
     }
 
@@ -2448,10 +2454,27 @@ mod tests {
         observe_subscription_end: Some(mock_observe_subscription_end),
     };
 
+    /// A route without a set. Its handlers' states are freed after its release, as a set's close does.
     fn new_route(handle: LogosRouteHandle, on_end: Option<RouteEndCallback>) -> Route {
+        struct States(Arc<Mutex<Vec<usize>>>);
+        impl Drop for States {
+            fn drop(&mut self) {
+                for addr in self.0.lock().unwrap().drain(..) {
+                    // SAFETY: made by `Box::into_raw`, and the route is released.
+                    unsafe { drop(Box::from_raw(addr as *mut SubEventCbState)) };
+                }
+            }
+        }
+        let sub_cbs = Arc::<Mutex<Vec<usize>>>::default();
+        let states = States(Arc::clone(&sub_cbs));
+        // `RouteInner`'s drop releases the route before this is dropped.
+        let handoff: HandoffFn = Arc::new(move |_| {
+            let _states = &states;
+            false
+        });
         let (releases, fail) = (Arc::new(ReleaseSet::new()), Arc::new(FailState::new()));
-        let inner = RouteInner::new(handle, releases, Arc::new(|_| false), fail, on_end);
-        Route { inner: Arc::new(inner), sub_cbs: Arc::default() }
+        let inner = RouteInner::new(handle, releases, handoff, fail, on_end);
+        Route { inner: Arc::new(inner), sub_cbs }
     }
 
     fn mock_route(in_call: impl Fn() + Send + Sync + 'static) -> (Route, &'static MockRoute) {
@@ -2462,7 +2485,7 @@ mod tests {
     fn mock_handle(
         in_call: impl Fn() + Send + Sync + 'static,
     ) -> (LogosRouteHandle, &'static MockRoute) {
-        let m: &'static MockRoute = Box::leak(Box::new(MockRoute {
+        let m: &'static MockRoute = leak(MockRoute {
             in_use: AtomicUsize::new(0),
             overlaps: AtomicUsize::new(0),
             operations: AtomicUsize::new(0),
@@ -2477,7 +2500,8 @@ mod tests {
             in_call: Box::new(in_call),
             in_release: Mutex::default(),
             prepares: MockPrepares::default(),
-        }));
+            observer: AtomicPtr::default(),
+        });
         let handle = LogosRouteHandle {
             vtable: &MOCK_ROUTE,
             state: (&raw const *m).cast_mut().cast::<c_void>(),
@@ -2663,10 +2687,11 @@ mod tests {
     #[test]
     fn a_nested_handler_hides_no_route() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let outer: Arc<std::sync::OnceLock<Route>> = Arc::default();
+        let outer: Arc<Mutex<Option<Route>>> = Arc::default();
         let o = Arc::clone(&outer);
         let calls = move || {
-            let answer = o.get().unwrap().call_raw("ping", &[0xA0]);
+            let route = o.lock().unwrap().clone().unwrap();
+            let answer = route.call_raw("ping", &[0xA0]);
             tx.send(answer.map_err(|f| f.code())).unwrap();
         };
         let in_end = calls.clone();
@@ -2680,13 +2705,15 @@ mod tests {
             calls();
         });
         let (route, _) = mock_route(|| {});
-        outer.set(route.clone()).unwrap();
+        *outer.lock().unwrap() = Some(route.clone());
         let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
         sub.inner.push_event(vec![0xA0]);
         assert_eq!(rx.recv_timeout(HUNG), Ok(Err(ErrorCode::NotReady)), "in the nested handler");
         assert_eq!(rx.recv_timeout(HUNG), Ok(Err(ErrorCode::NotReady)), "after it");
         sub.unsubscribe().unwrap();
         assert_eq!(route.call_raw("ping", &[0xA0]), Ok(vec![0xA0]));
+        // The route has the handler, and the handler has the route.
+        *outer.lock().unwrap() = None;
     }
 
     /// [SPEC INTERFACE §2.5] `subscribe` writes "an identifier scoped to that route": 0 is one, and
@@ -2820,6 +2847,7 @@ mod tests {
     /// active subscription; it delivers every such event in order or ends the subscription." A typed
     /// event that does not decode cannot be delivered, so it ends it.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no processes")]
     fn an_event_that_does_not_decode_ends_its_subscription() {
         const SECRET: &[u8] = b"\x6Ca-planted-ev";
         const CHILD: &str = "LCN_UNDECODABLE_EVENT_CHILD";
@@ -3291,9 +3319,8 @@ mod tests {
     ) -> (RouteSet, Route, &'static MockRoute) {
         let (handle, m) = mock_handle(in_call);
         let control = MockControl(handle, Box::new(|| {}), MockPrepares::default());
-        let control = Box::leak(Box::new(control));
-        let state = (&raw mut *control).cast::<c_void>();
-        let rc = Box::leak(Box::new(LogosRuntimeControlBinding { vtable: &MOCK_CONTROL, state }));
+        let state = (&raw const *leak(control)).cast_mut().cast::<c_void>();
+        let rc = leak(LogosRuntimeControlBinding { vtable: &MOCK_CONTROL, state });
         let set = mock_set(rc);
         let route = set.materialize("r", [0; 32], &[0xA0], None).unwrap();
         (set, route, m)
@@ -3301,7 +3328,7 @@ mod tests {
 
     fn leaked_set() -> (&'static RouteSet, Route, &'static MockRoute) {
         let (set, route, m) = owned_set();
-        (Box::leak(Box::new(set)), route, m)
+        (leak(set), route, m)
     }
 
     /// A prepared call whose Runtime side releases it as INTERFACE §2.9.1 says: the release waits for the
@@ -3437,7 +3464,7 @@ mod tests {
             if self.malformed.load(Ordering::SeqCst) {
                 return LogosResult::OK;
             }
-            let c: &'static MockCall = Box::leak(Box::default());
+            let c: &'static MockCall = leak(MockCall::default());
             self.made.lock().unwrap().push(c);
             let state = (&raw const *c).cast_mut().cast::<c_void>();
             // SAFETY: the SDK's pointers, per caller contract.
@@ -3459,7 +3486,7 @@ mod tests {
         set: &RouteSet,
         on_done: impl FnOnce(RawCallResult) + Send + 'static,
     ) -> (PreparedCall, &'static MockCall) {
-        let c: &'static MockCall = Box::leak(Box::default());
+        let c: &'static MockCall = leak(MockCall::default());
         let preparing = set.core.releases.prepare().unwrap();
         let call_id = preparing.id;
         let callback = CallbackState::new(CompletionBox {
@@ -3698,6 +3725,8 @@ mod tests {
             assert_eq!(completion.recv_timeout(HUNG), Ok(()));
             assert_eq!(released.recv_timeout(HUNG), Ok(()));
             assert_eq!(c.releases_begun.load(Ordering::SeqCst), 1, "{first}");
+            // It ends the service thread.
+            set.close();
         }
     }
 
@@ -3766,7 +3795,7 @@ mod tests {
             let inside = Arc::new(std::sync::OnceLock::<Box<dyn Fn() + Send + Sync>>::new());
             let i = Arc::clone(&inside);
             let (set, route, m) = owned_set_with(move || i.get().unwrap()());
-            let set: &'static RouteSet = Box::leak(Box::new(set));
+            let set: &'static RouteSet = leak(set);
             let (other, _other_route, _) = leaked_set();
             let (entered_tx, entered) = std::sync::mpsc::channel();
             let (closes_tx, closes) = std::sync::mpsc::channel::<()>();
@@ -3789,7 +3818,7 @@ mod tests {
                     let on_event: EventCallback = Box::new(move |_| i.get().unwrap()());
                     let sub = route.subscribe_raw(c"a.b_event", on_event, None).unwrap();
                     sub.inner.push_event(vec![0xA0]);
-                    std::mem::forget(sub);
+                    leak(sub);
                 }
                 "operation" => {
                     std::thread::spawn(move || route.call_raw("ping", &[0xA0]).map(drop));
@@ -4003,7 +4032,7 @@ mod tests {
     /// once: by its completion when the Runtime got the call, else by the release.
     #[test]
     fn a_submission_and_a_release_at_once_free_the_handler_once() {
-        for round in 0..400 {
+        for round in 0..if cfg!(miri) { 40 } else { 400 } {
             let (set, call, c, erased, runs) = counted_call();
             c.inline.store(round % 2 == 0, Ordering::SeqCst);
             c.completes_in_release.store(true, Ordering::SeqCst);
@@ -4068,6 +4097,7 @@ mod tests {
     /// it is dropped after the operation on the route or on Runtime Control. In a child process, which an abort
     /// would end.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no processes")]
     fn a_refused_preparations_handler_may_close_the_set() {
         if let Some(lines) = lines_of_a_child("a_refused_preparations_handler_may_close_the_set") {
             assert!(lines.is_empty(), "{lines:?}");
@@ -4308,7 +4338,7 @@ mod tests {
     /// when the Runtime got the call, else with NOT_READY.
     #[test]
     fn a_task_that_submits_at_a_close_ends() {
-        for round in 0..400 {
+        for round in 0..if cfg!(miri) { 40 } else { 400 } {
             let (set, route, m) = leaked_set();
             *m.prepares.during.lock().unwrap() = Some(Box::new(|| {}));
             let ready = Arc::new(AtomicUsize::new(0));
@@ -4513,6 +4543,7 @@ mod tests {
     /// callback, and cannot wait there for somebody else's release of it. So it is refused, and a close from
     /// outside does it all. A close of another set goes on.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no processes")]
     fn a_close_in_an_own_completion_is_refused() {
         if let Some(lines) = lines_of_a_child("a_close_in_an_own_completion_is_refused") {
             let line = "logos-sdk: a route set's close inside a completion handler of one of its own calls \
@@ -4569,6 +4600,7 @@ mod tests {
     /// [SPEC INTERFACE l.2043, l.2005] A drop cannot be refused: the set is left for destroy. It is not where
     /// another thread closes it already.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no processes")]
     fn a_set_dropped_in_an_own_completion_is_left_for_destroy() {
         if let Some(lines) =
             lines_of_a_child("a_set_dropped_in_an_own_completion_is_left_for_destroy")
@@ -4613,6 +4645,7 @@ mod tests {
     /// [SPEC INTERFACE l.1935] Nor can a close release a route inside an operation on it, a call that re-entered
     /// the module for one. It is refused, and a close from outside does it all. A close of another set goes on.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no processes")]
     fn a_close_in_an_own_operation_is_refused() {
         if let Some(lines) = lines_of_a_child("a_close_in_an_own_operation_is_refused") {
             let line = "logos-sdk: a route set's close inside an operation on one of its own routes is \
@@ -4631,7 +4664,7 @@ mod tests {
             });
             let in_call = Arc::clone(&closes);
             let (set, route, m) = owned_set_with(move || in_call());
-            let set: &'static RouteSet = Box::leak(Box::new(set));
+            let set: &'static RouteSet = leak(set);
             cell.set(set).unwrap();
             let operated = on_a_thread(move || match operation {
                 "call" => route.call_raw("ping", &[0xA0]).map(drop),
@@ -4665,6 +4698,7 @@ mod tests {
     /// [SPEC INTERFACE l.1935, l.2005] A set whose last reference is dropped there is left for destroy. It is not
     /// where another thread closes it already.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no processes")]
     fn a_set_dropped_in_an_own_operation_is_left_for_destroy() {
         if let Some(lines) =
             lines_of_a_child("a_set_dropped_in_an_own_operation_is_left_for_destroy")
@@ -4788,7 +4822,7 @@ mod tests {
             until("the first close did not begin", || set.core.is_closed());
             set.close();
         });
-        let set: &'static RouteSet = Box::leak(Box::new(set));
+        let set: &'static RouteSet = leak(set);
         cell.set(set).unwrap();
         let call = on_a_thread(move || route.call_raw("ping", &[0xA0]));
         entered.recv_timeout(HUNG).unwrap();

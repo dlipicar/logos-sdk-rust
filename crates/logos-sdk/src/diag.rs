@@ -149,12 +149,14 @@ mod tests {
     #[test]
     fn enter_zeroes_the_last_message() {
         let r = fail(ErrorCode::Module, "secret");
-        let p = r.message.cast::<u8>();
+        assert_eq!(message(&r).as_deref(), Some("secret"));
         enter();
-        // SAFETY: the buffer is this thread's and outlives the test; reading it after `enter`
-        // shows what is left in it.
-        let left = unsafe { std::slice::from_raw_parts(p, 7) };
-        assert_eq!(left, &[0u8; 7]);
+        // `enter` ended the message's pointer, so what is left is read in the buffer it was to.
+        LAST.with(|b| {
+            let b = b.borrow();
+            assert_eq!(r.message, b.message.as_ptr().cast::<c_char>());
+            assert_eq!(b.message[..7], [0u8; 7]);
+        });
     }
 
     #[test]

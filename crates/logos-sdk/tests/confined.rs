@@ -662,7 +662,7 @@ fn destroy_waits_for_a_detached_jobs_operation() {
 /// first.
 #[test]
 fn a_set_made_at_destroy_is_refused_as_a_use_is() {
-    for _ in 0..400 {
+    for _ in 0..if cfg!(miri) { 10 } else { 400 } {
         let (inst, _, Lent { services, .. }) = lending();
         let (tx, made) = mpsc::channel();
         std::thread::spawn(move || {

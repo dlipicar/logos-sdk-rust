@@ -85,9 +85,17 @@ unsafe impl Send for Runtime {}
 // SAFETY: As above.
 unsafe impl Sync for Runtime {}
 
+/// What the tests leak on purpose stays reachable from here, so that Miri's leaks are the SDK's.
+fn leak<T>(value: T) -> *mut T {
+    static LEAKED: Mutex<Vec<AtomicPtr<()>>> = Mutex::new(Vec::new());
+    let value = Box::into_raw(Box::new(value));
+    LEAKED.lock().unwrap().push(AtomicPtr::new(value.cast()));
+    value
+}
+
 impl Runtime {
     pub fn new() -> &'static Runtime {
-        let rt = Box::leak(Box::new(Runtime {
+        let rt = leak(Runtime {
             binding: LogosRuntimeControlBinding { vtable: &RC_VTABLE, state: std::ptr::null_mut() },
             context: LogosInvocationContext {
                 vtable: &CONTEXT_VTABLE,
@@ -111,10 +119,14 @@ impl Runtime {
             lent: Mutex::default(),
             waiting: AtomicUsize::new(0),
             gate: (Mutex::new(false), Condvar::new()),
-        }));
-        rt.binding.state = (&raw mut *rt).cast();
-        rt.context.state = rt.binding.state;
-        rt
+        });
+        // SAFETY: just made and never freed. The module's pointer is the one that all else comes from, for a
+        // write through a reference of ours would end it.
+        unsafe {
+            (*rt).binding.state = rt.cast();
+            (*rt).context.state = rt.cast();
+            &*rt
+        }
     }
 
     pub fn wait_for_waiting(&self, n: usize) {
@@ -761,7 +773,7 @@ pub fn destroy_ends_a_wait_for_an_outcome<H: Hooks + 'static>(
     *runtime.holds.lock().unwrap() = Some("prepare");
     let (route, (tx, outcome)) = (route.clone(), mpsc::channel());
     std::thread::spawn(move || {
-        let request = Bytes(vec![0; 4 << 20]);
+        let request = Bytes(vec![0; if cfg!(miri) { 4 << 10 } else { 4 << 20 }]);
         let call = route.call_async_typed::<Bytes, Bytes>("probe", &request, None, true, false);
         tx.send(block_on(call).map(drop).map_err(|f| f.code())).unwrap();
     });
@@ -857,7 +869,7 @@ impl<H: Hooks + 'static> Instance<H> {
         params: &'static [u8],
     ) -> (mpsc::Receiver<(ErrorCode, String)>, &'static Deferred) {
         let (tx, rx) = mpsc::channel();
-        let d = Box::into_raw(Box::new(Deferred {
+        let d = leak(Deferred {
             raw: LogosProviderInvocation {
                 abi_version: LOGOS_ASYNC_PROVIDER_ABI_VERSION,
                 struct_size: size_of::<LogosProviderInvocation>(),
@@ -871,7 +883,7 @@ impl<H: Hooks + 'static> Instance<H> {
             runtime: self.runtime,
             tx,
             released: AtomicBool::new(false),
-        }));
+        });
         // SAFETY: the instance is live and the invocation is leaked.
         unsafe {
             (H::async_api(self.binding).unwrap().submit.unwrap())(self.ctx, d.cast());

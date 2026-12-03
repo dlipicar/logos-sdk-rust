@@ -689,6 +689,7 @@ unsafe fn submit_report_failure_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::leak;
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -743,7 +744,7 @@ mod tests {
     #[test]
     fn a_released_call_is_not_submitted() {
         let state = Arc::new(());
-        let m: &'static Mock = Box::leak(Box::default());
+        let m: &'static Mock = leak(Mock::default());
         let slot = PinnedCallSlot::new(mock_call(m), CallbackState::new(Arc::clone(&state)));
         let callback = slot.release_once();
         slot.submit();
@@ -803,7 +804,7 @@ mod tests {
         for swept in [false, true] {
             let releases = Arc::new(ReleaseSet::new());
             let sweeps = swept.then(|| Arc::clone(&releases));
-            let m: &'static Mock = Box::leak(Box::new(Mock { sweeps, ..Mock::default() }));
+            let m: &'static Mock = leak(Mock { sweeps, ..Mock::default() });
             let state = (&raw const *m).cast_mut().cast::<c_void>();
             let rc = LogosRuntimeControlBinding { vtable: &CONTROL, state };
             // The completion's state holds this.

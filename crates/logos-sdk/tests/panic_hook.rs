@@ -149,6 +149,7 @@ fn stderr_of(name: &str) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no processes")]
 fn a_guarded_panic_prints_no_message() {
     for name in [
         "guarded",
@@ -171,6 +172,7 @@ fn a_guarded_panic_prints_no_message() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no processes")]
 fn an_unguarded_panic_is_the_previous_hooks() {
     for (name, lines) in [
         ("before any guard", 1),
@@ -190,6 +192,7 @@ fn an_unguarded_panic_is_the_previous_hooks() {
 /// of its own.
 #[cfg(unix)]
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no processes")]
 fn a_panic_that_aborts_prints_no_message() {
     use std::os::unix::process::ExitStatusExt;
     let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));

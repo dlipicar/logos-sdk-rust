@@ -66,3 +66,17 @@ pub mod runtime_control;
 /// it at the core revision the SDK pins; a check compares it with core's. Its context is the
 /// SDK's pins: the renderer reads a description only under them.
 pub static COMMON_DESCRIPTION: &[u8] = include_bytes!("generated/logos_common.lcnbd");
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicPtr;
+
+    /// What a test leaks on purpose stays reachable from here, so that Miri's leaks are the SDK's.
+    pub(crate) fn leak<T>(value: T) -> &'static T {
+        static LEAKED: Mutex<Vec<AtomicPtr<()>>> = Mutex::new(Vec::new());
+        let value: &'static T = Box::leak(Box::new(value));
+        LEAKED.lock().unwrap().push(AtomicPtr::new((&raw const *value).cast_mut().cast()));
+        value
+    }
+}
