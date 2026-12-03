@@ -214,6 +214,9 @@ struct PreparedCallInner {
 /// - active `submit` and `cancel` calls complete before `release` runs (Case 4, IF l.2039);
 /// - even a forgotten `PreparedCall` is released during `RouteSet::close()` / destroy (Case 3,
 ///   IF l.2005).
+///
+/// Dropping it releases it, and the release of a submitted call cancels the call if it has no outcome
+/// yet (IF l.2041): the provider may never get it. Keep it until its completion ran, or until `destroy`.
 pub struct PreparedCall {
     inner: Arc<PreparedCallInner>,
 }
@@ -226,6 +229,9 @@ impl std::fmt::Debug for PreparedCall {
 
 impl PreparedCall {
     /// Submits this prepared call once (INTERFACE §2.9.1). Calling a second time is a no-op.
+    ///
+    /// Returning says nothing about the outcome, and dropping the call before its completion ran cancels
+    /// it (IF l.2041).
     pub fn submit(&self) {
         if self.inner.submitted.swap(true, Ordering::SeqCst) {
             return;
@@ -238,7 +244,8 @@ impl PreparedCall {
         self.inner.releases.cancel_id(self.inner.call_id);
     }
 
-    /// Releases this prepared call explicitly.
+    /// Releases this prepared call explicitly, as dropping it does. That cancels a submitted call that has
+    /// no outcome yet (IF l.2041).
     ///
     /// If called from inside the call's own completion callback (Case 1), hands the release off
     /// to the instance's module/service thread so it never deadlocks on IF l.2043.
