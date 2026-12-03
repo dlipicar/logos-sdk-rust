@@ -3760,17 +3760,20 @@ mod tests {
                 }
             };
             std::thread::scope(|s| {
-                s.spawn(|| {
+                let submits = s.spawn(|| {
                     start();
                     call.submit();
                 });
-                s.spawn(|| {
+                let releases = s.spawn(|| {
                     start();
                     match round % 4 {
                         0 | 1 => call.release(),
                         _ => set.close(),
                     }
                 });
+                // ThreadSanitizer does not see the scope's own wait, which is inside the standard library.
+                submits.join().unwrap();
+                releases.join().unwrap();
             });
             assert_eq!(c.released.load(Ordering::SeqCst), 1);
             assert_eq!(erased.load(Ordering::SeqCst), 1);
