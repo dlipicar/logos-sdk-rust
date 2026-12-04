@@ -11,9 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: bladerunner-linux
             system: x86_64-linux
-          - os: macos-latest
+          - os: bladerunner-macos
             system: aarch64-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -26,7 +26,7 @@ jobs:
         run: nix flake check --no-update-lock-file --print-build-logs
 
   miri-nightly:
-    runs-on: ubuntu-latest
+    runs-on: bladerunner-linux
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
