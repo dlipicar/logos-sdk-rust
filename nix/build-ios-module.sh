@@ -1,14 +1,19 @@
 # The body of the app mkLogosRustModule gives for an iOS target (nix/mobile.nix sets src, target,
-# envName, sdk, platform, minIos, linker, libName, exportsFile, auditArgs and cargoArgs). Needs Xcode, which
-# Nix does not pin (D31, I47): the library is built when the app runs. It carries no signature of
-# its own beyond what the linker adds: the app that embeds it signs it.
+# envName, sdk, platform, minIos, linker, libName, exportsFile, auditArgs and cargoArgs, and defines
+# lintSources). Needs Xcode, which Nix does not pin (D31, I47): the library is built when the app
+# runs. It carries no signature of its own beyond what the linker adds: the app that embeds it signs
+# it.
 #
-# Usage: <app> [DIR]   writes DIR/lib<libName>.dylib and DIR/audit.txt (default build/ios/<target>).
+# Usage: <app> [DIR]   writes DIR/lib<libName>.dylib, DIR/build.log and DIR/audit.txt (default
+# build/ios/<target>). A library that fails the lint, the build or the audit is not written.
 
 mkdir -p "${1:-build/ios/$target}"
 out=$(cd "${1:-build/ios/$target}" && pwd)
 # What an earlier run left must not stand beside this run's log.
 rm -f "$out/lib$libName.dylib" "$out/build.log" "$out/audit.txt"
+
+# logos-rust-lint on the module's sources, when it gives lintSrcDir; it reads sources alone.
+lintSources
 
 # A Nix shell's DEVELOPER_DIR, SDKROOT and deployment target name Nix's macOS SDK, where no iOS SDK
 # is; and its `xcrun` may be xcbuild's. Xcode's, from any caller's environment.
@@ -36,8 +41,12 @@ export RUSTFLAGS="-D warnings --print=link-args \
 (cd "$work/src" && cargo build --release --offline --locked --target "$target" "${cargoArgs[@]}") \
   2>&1 | tee "$out/build.log"
 
-# Audited where it was built; only a library that passes reaches DIR.
+# Audited where it was built; only a library that passes reaches DIR. The audit's faults go to
+# standard error, so both streams go to audit.txt.
 lib=$work/target/$target/release/lib$libName.dylib
-mobile-audit --platform "$platform" "${auditArgs[@]}" --exports "$exportsFile" "$lib" |
-  sed "s|^$lib:|$out/lib$libName.dylib:|" | tee "$out/audit.txt"
+if ! mobile-audit --platform "$platform" "${auditArgs[@]}" --exports "$exportsFile" "$lib" 2>&1 |
+  sed "s|^$lib:|$out/lib$libName.dylib:|" | tee "$out/audit.txt"; then
+  echo "build-ios: the audit refused lib$libName.dylib, so it is not written to $out" >&2
+  exit 1
+fi
 install -m755 "$lib" "$out/"

@@ -272,10 +272,10 @@ reads your sources. Phone libraries are built with Rust 1.100.0 alone; the MSRV 
   iOS 15.0 and later: an app, run on a Mac with Xcode, since Nix does not pin Xcode. It uses the Xcode
   `xcode-select` names, whatever the caller's `DEVELOPER_DIR` and `SDKROOT` say, so it works from a Nix
   shell too. Pass the `.exports` list. `nix run <your flake>#<app> [DIR]` writes `DIR/lib<name>.dylib`,
-  `build.log` and `audit.txt`; a library that fails the audit is not written. The library is a plain
-  dylib whose install name is `@rpath/lib<name>.dylib`. An app ships a module as an embedded framework
-  (install name `@rpath/<name>.framework/<name>`), signed by the app: that shape comes with the mobile
-  plan's M2.4.
+  `build.log` and `audit.txt`. With `lintSrcDir`, your sources are linted before the build; a library
+  that fails the audit is not written (`audit.txt` says why). The library is a plain dylib whose install
+  name is `@rpath/lib<name>.dylib`. An app ships a module as an embedded framework (install name
+  `@rpath/<name>.framework/<name>`), signed by the app: that shape comes with the mobile plan's M2.4.
 
 On both, only your list decides what the library exports: rustc's own list, which would also export a
 dependency's `#[no_mangle]` functions, is left out of the link.
@@ -306,4 +306,4 @@ This repository builds its test module `meter_module` that way: `meter-module-an
 `meter-module-android-arm64` are packages and checks on x86_64 Linux, and `nix run .#build-ios-meter-module
 [DIR]` builds the two iOS libraries on a Mac. Beside them, a build with a `#[no_mangle]` function planted
 in the SDK crate must still export `meter_module`'s list alone: the check `meter-module-android-x86_64-planted`,
-and the app's last step.
+and the app's last step, which builds into a temporary directory, so `DIR` holds the real libraries alone.

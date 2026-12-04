@@ -211,8 +211,12 @@ let
         exportsFile=${exportsFile}
         auditArgs=(${lib.escapeShellArgs (refuse ++ allowExport asyncApiSymbol)})
         cargoArgs=(${cargoExtraArgs})
+        # The script runs it before the build: it reads sources alone.
+        lintSources() {
+          ${lint { inherit lintSrcDir allowLintFiles; }}
+          :
+        }
         ${builtins.readFile ./build-ios-module.sh}
-        ${lint { inherit lintSrcDir allowLintFiles; }}
       '';
       passthru = {
         inherit target;

@@ -654,7 +654,8 @@
             name = "build-ios-meter-module";
             text = ''
               # Usage: build-ios-meter-module [DIR]   writes DIR/<target>/libmeter_module.dylib and its
-              # audit for each iOS target, and the planted build's in DIR/planted (default build/ios).
+              # audit for each iOS target (default build/ios). The planted build goes to a temporary
+              # directory, removed after, so DIR holds the real libraries alone.
               out=''${1:-build/ios}
             ''
             + lib.concatMapStrings (t: ''
@@ -663,13 +664,16 @@
             '') iosTargets
             + ''
               echo "== aarch64-apple-ios-sim, planted"
+              planted=$(mktemp -d "''${TMPDIR:-/tmp}/lcn-ios-planted-XXXXXX")
+              trap 'rm -rf "$planted"' EXIT
               ${lib.getExe (
                 meterModule {
                   target = "aarch64-apple-ios-sim";
                   planted = true;
                 }
-              )} "$out/planted"
+              )} "$planted"
             '';
+            meta.description = "Build meter_module for iOS devices and the arm64 simulator with the host's Xcode, and audit each library (mobile plan M1.8)";
           };
 
           # [stepSDK-plan §3.7, §4.4, §7.1 R6] Run §4.4 binary checks across every built Rust test
@@ -840,6 +844,7 @@
         build-ios-meter-module = {
           type = "app";
           program = lib.getExe bySystem.${system}.buildIosMeterModule;
+          inherit (bySystem.${system}.buildIosMeterModule) meta;
         };
       });
 
