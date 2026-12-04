@@ -11,9 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: bladerunner-linux
             system: x86_64-linux
-          - os: macos-latest
+          - os: bladerunner-macos
             system: aarch64-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -25,15 +25,16 @@ jobs:
       - name: Run Nix flake checks
         run: nix flake check --no-update-lock-file --print-build-logs
 
-  miri-nightly:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
+      # Miri runs here, on the Linux runner the flake checks already hold, rather than in a job
+      # of its own: it takes about three minutes. It runs whether or not the flake checks passed.
       # The nightly is pinned, for a newer one may fail the job without a change here.
       - name: Install nightly Rust with Miri
+        id: miri
+        if: ${{ !cancelled() && matrix.system == 'x86_64-linux' }}
         run: |
           rustup toolchain install nightly-2026-12-03 --component miri
           rustup override set nightly-2026-12-03
       - name: Run Miri on logos-sdk unit tests
+        if: ${{ !cancelled() && steps.miri.outcome == 'success' }}
+        timeout-minutes: 30
         run: cargo miri test -p logos-sdk --offline --locked
