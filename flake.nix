@@ -9,15 +9,18 @@
     # vectors, the packaged descriptions, canonical export lists, `lcn-common describe`, and the
     # reference decoder and validator for the differential runs.
     logos-sdk-common.url = "github:logos-co/logos-sdk-common";
+    # The Nim side, the daemon and the Nim SDK, builds with the logos-sdk-common the daemon's
+    # nimble.lock holds, not with the one above: G462's guard refuses a Nim package whose input is
+    # not the revision its nimble.lock names, and the SDK's checks may take a newer common than any
+    # daemon locks (the mobile step M1.8 takes v0.1.10). [IMPL]
     # Nim SDK (for building Nim meter_module / watch_module fixtures for cross-language hosted tests).
     logos-sdk-nim = {
       url = "github:logos-co/logos-sdk-nim";
-      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.logos-sdk-common.follows = "logosd-nim/logos-sdk-common";
     };
     # Daemon & Module Host (for §6.4 hosted end-to-end and real-engine panic-policy checks).
     logosd-nim = {
       url = "github:logos-co/logosd-nim";
-      inputs.logos-sdk-common.follows = "logos-sdk-common";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
     };
     # [L-1] The same nixpkgs as logos-sdk-common.
