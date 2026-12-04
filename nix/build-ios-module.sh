@@ -13,7 +13,10 @@ out=$(cd "${1:-build/ios/$target}" && pwd)
 rm -f "$out/lib$libName.dylib" "$out/build.log" "$out/audit.txt"
 
 # logos-rust-lint on the module's sources, when it gives lintSrcDir; it reads sources alone.
-lintSources
+if ! lintSources; then
+  echo "build-ios: logos-rust-lint refused the sources, so lib$libName.dylib is not built" >&2
+  exit 1
+fi
 
 # A Nix shell's DEVELOPER_DIR, SDKROOT and deployment target name Nix's macOS SDK, where no iOS SDK
 # is; and its `xcrun` may be xcbuild's. Xcode's, from any caller's environment.

@@ -63,9 +63,11 @@ let
   # renders it there with `--async-api`.
   allowExport = symbol: lib.optional (symbol != null) "--allow-export=${symbol}";
 
-  # The targets this host builds a module for.
+  # The targets this host builds a module for, decided by the host alone: the NDK is read only where
+  # an Android library is evaluated, so a logos-sdk-common without `android-ndk` fails those and no
+  # other output (a flake that uses this one's desktop outputs on x86_64 Linux keeps working).
   targets =
-    lib.optionals (androidNdk != null) (lib.attrNames android)
+    lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (lib.attrNames android)
     ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin (lib.attrNames ios);
   # [IMPL] The same release, with those targets' `std` from the pinned rust-overlay. Phone libraries are
   # built with it alone: the MSRV is not shown for them.
@@ -214,10 +216,9 @@ let
         exportsFile=${exportsFile}
         auditArgs=(${lib.escapeShellArgs (refuse ++ allowExport asyncApiSymbol)})
         cargoArgs=(${cargoExtraArgs})
-        # The script runs it before the build: it reads sources alone.
+        # The script runs it before the build: it reads sources alone. Its status is the lint's.
         lintSources() {
-          ${lint { inherit lintSrcDir allowLintFiles; }}
-          :
+          ${if lintSrcDir == null then ":" else lint { inherit lintSrcDir allowLintFiles; }}
         }
         ${builtins.readFile ./build-ios-module.sh}
       '';

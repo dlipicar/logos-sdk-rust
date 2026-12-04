@@ -583,8 +583,9 @@
           mobile = import ./nix/mobile.nix {
             inherit pkgs logosRustLint;
             rustToolchain = toolchains."1.100.0";
-            # The NDK alone (common's G915 package). x86_64 Linux must have it: a missing one is an
-            # error, not Android checks that quietly vanish.
+            # The NDK alone (common's G915 package). On x86_64 Linux a common without it is an error
+            # where an Android library is evaluated (this flake's three Android checks among them), not
+            # Android checks that quietly vanish; other outputs do not read it.
             androidNdk =
               common.packages.${system}.android-ndk
                 or (if system == "x86_64-linux" then throw "logos-sdk-common has no android-ndk" else null);
