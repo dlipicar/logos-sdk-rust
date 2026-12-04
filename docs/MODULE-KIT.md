@@ -251,3 +251,59 @@ Use `logos-sdk-rust.lib.mkLogosRustModule` in your module flake:
   exact exports, zero `STB_GNU_UNIQUE`, glibc floor, versioned undefineds, no `STATIC_TLS`/
   `TEXTREL`, `/nix/store` `RUNPATH`, non-executable `GNU_STACK`).
 - Runs `logos-rust-lint` on author sources and `lcn-conform check` on the built artifact.
+
+### Phones (Android and iOS)
+
+Give `mkLogosRustModule` a `target`, one Rust triple, to build the module for a phone instead. A phone runs
+one process, the app's, so `placement` stays `direct`. Each library gets logos-sdk-common's `mobile-audit`
+(DECISIONS G910) in place of `logos-module-check`: its exports are its list's alone, it needs only the
+platform's libraries, and it calls nothing that maps a library or starts a program (`dlopen`, `dlsym`,
+`fork`, `exec*`, `posix_spawn*`, `system`, `popen`, ...). Rust's `std` itself references some of these
+(`std::process` among them), so a module that uses those parts of `std` is refused, and the audit names
+the symbol. `lcn-conform` does not run: nothing loads the library on the host. `logos-rust-lint` still
+reads your sources. Phone libraries are built with Rust 1.100.0 alone; the MSRV is not shown for them.
+
+- **Android**, `x86_64-linux-android` and `aarch64-linux-android`, for API 33 and later: a derivation, built
+  on x86_64 Linux with the NDK of logos-sdk-common's `android-sdk`. Pass the `.map` export list. The
+  library is `lib/lib<name>.so`, beside `build.log` (the link line) and `audit.txt`. It is linked with
+  `-z defs`, your list as its version script, its file name as its SONAME and 16 KiB pages, which
+  Android 15 devices with 16 KiB pages need.
+- **iOS**, `aarch64-apple-ios` (devices) and `aarch64-apple-ios-sim` (the simulator on Apple silicon), for
+  iOS 15.0 and later: an app, run on a Mac with Xcode, since Nix does not pin Xcode. It uses the Xcode
+  `xcode-select` names, whatever the caller's `DEVELOPER_DIR` and `SDKROOT` say, so it works from a Nix
+  shell too. Pass the `.exports` list. `nix run <your flake>#<app> [DIR]` writes `DIR/lib<name>.dylib`,
+  `build.log` and `audit.txt`; a library that fails the audit is not written. The library is a plain
+  dylib whose install name is `@rpath/lib<name>.dylib`. An app ships a module as an embedded framework
+  (install name `@rpath/<name>.framework/<name>`), signed by the app: that shape comes with the mobile
+  plan's M2.4.
+
+On both, only your list decides what the library exports: rustc's own list, which would also export a
+dependency's `#[no_mangle]` functions, is left out of the link.
+
+```nix
+packages.x86_64-linux.my-module-android-arm64 = logos-sdk-rust.lib.mkLogosRustModule {
+  system = "x86_64-linux";
+  pname = "my-module";
+  src = ./.;
+  moduleName = "my_module";
+  exportsFile = ./src/generated/my_module.map;
+  target = "aarch64-linux-android";
+};
+apps.aarch64-darwin.build-ios-sim = {
+  type = "app";
+  program = nixpkgs.lib.getExe (logos-sdk-rust.lib.mkLogosRustModule {
+    system = "aarch64-darwin";
+    pname = "my-module";
+    src = ./.;
+    moduleName = "my_module";
+    exportsFile = ./src/generated/my_module.exports;
+    target = "aarch64-apple-ios-sim";
+  });
+};
+```
+
+This repository builds its test module `meter_module` that way: `meter-module-android-x86_64` and
+`meter-module-android-arm64` are packages and checks on x86_64 Linux, and `nix run .#build-ios-meter-module
+[DIR]` builds the two iOS libraries on a Mac. Beside them, a build with a `#[no_mangle]` function planted
+in the SDK crate must still export `meter_module`'s list alone: the check `meter-module-android-x86_64-planted`,
+and the app's last step.

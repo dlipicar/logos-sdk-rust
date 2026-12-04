@@ -578,14 +578,98 @@
             ${builtins.readFile ./tools/logos-rust-lint.py}
           '';
 
+          # [mobile plan M1.8] Phones: Android with logos-sdk-common's NDK (x86_64 Linux), iOS with the
+          # host's Xcode (a Mac); each library gets common's `mobile-audit` (G910).
+          mobile = import ./nix/mobile.nix {
+            inherit pkgs logosRustLint;
+            rustToolchain = toolchains."1.100.0";
+            androidSdk = common.packages.${system}.android-sdk or null;
+            mobileAudit = common.packages.${system}.mobile-audit;
+          };
+
           mkLogosRustModule = import ./nix/mkLogosRustModule.nix {
             inherit
               pkgs
               lcnConform
               logosModuleCheck
               logosRustLint
+              mobile
               ;
             toolchain = toolchains."1.100.0";
+          };
+
+          # [mobile plan M1.8] meter_module for phones, the module M2.1 registers `direct_static` on a
+          # desktop (the SDK's `template/` is a skeleton with no contract), built by `mkLogosRustModule`
+          # for each target with the SDK crate under it. Android: a package and a check per ABI. iOS:
+          # `build-ios-meter-module [DIR]`, on a Mac.
+          #
+          # The planted builds add a `#[no_mangle]` function to the SDK crate, as a dependency's C entry
+          # point would be (rln's `ffi_*`), and must still export the module's list alone: rustc's own
+          # list stays out of the link. A check on Android, a step of the app on iOS.
+          plantedSrc = pkgs.runCommand "logos-sdk-rust-planted-src" { } ''
+            cp -r ${src} $out
+            chmod -R u+w $out
+            cat >> $out/crates/logos-sdk/src/lib.rs <<'EOF'
+
+            /// A dependency's C entry point, which no module's export list names (mobile plan M1.8).
+            #[unsafe(no_mangle)]
+            pub extern "C" fn logos_sdk_planted_ffi() -> i32 {
+                7
+            }
+            EOF
+          '';
+          meterModule =
+            {
+              target,
+              planted ? false,
+            }:
+            mkLogosRustModule {
+              pname = "meter-module${lib.optionalString planted "-planted"}";
+              src = if planted then plantedSrc else src;
+              inherit target;
+              moduleName = "meter_module";
+              exportsFile =
+                ./tests/goldens/rendered/meter_module/meter_module
+                + (if lib.elem target mobile.androidTargets then ".map" else ".exports");
+              cargoExtraArgs = "-p meter-module";
+            };
+          androidAbi = {
+            x86_64-linux-android = "x86_64";
+            aarch64-linux-android = "arm64";
+          };
+          androidTargets = lib.filter (t: lib.elem t mobile.androidTargets) mobile.targets;
+          iosTargets = lib.filter (t: lib.elem t mobile.iosTargets) mobile.targets;
+          meterModuleAndroid = lib.listToAttrs (
+            map (
+              t: lib.nameValuePair "meter-module-android-${androidAbi.${t}}" (meterModule { target = t; })
+            ) androidTargets
+          );
+          meterModulePlanted = lib.optionalAttrs (androidTargets != [ ]) {
+            meter-module-android-x86_64-planted = meterModule {
+              target = "x86_64-linux-android";
+              planted = true;
+            };
+          };
+          buildIosMeterModule = pkgs.writeShellApplication {
+            name = "build-ios-meter-module";
+            text = ''
+              # Usage: build-ios-meter-module [DIR]   writes DIR/<target>/libmeter_module.dylib and its
+              # audit for each iOS target, and the planted build's in DIR/planted (default build/ios).
+              out=''${1:-build/ios}
+            ''
+            + lib.concatMapStrings (t: ''
+              echo "== ${t}"
+              ${lib.getExe (meterModule { target = t; })} "$out/${t}"
+            '') iosTargets
+            + ''
+              echo "== aarch64-apple-ios-sim, planted"
+              ${lib.getExe (
+                meterModule {
+                  target = "aarch64-apple-ios-sim";
+                  planted = true;
+                }
+              )} "$out/planted"
+            '';
           };
 
           # [stepSDK-plan §3.7, §4.4, §7.1 R6] Run §4.4 binary checks across every built Rust test
@@ -699,6 +783,8 @@
             mkLogosRustModule
             abortProbe
             nimFixtures
+            meterModuleAndroid
+            buildIosMeterModule
             ;
           checks = {
             inherit
@@ -725,7 +811,9 @@
             "conform-1.85.0" = conform "1.85.0";
             "module-check-1.100.0" = moduleCheck "1.100.0";
             "module-check-1.85.0" = moduleCheck "1.85.0";
-          };
+          }
+          // meterModuleAndroid
+          // meterModulePlanted;
         };
 
       bySystem = forAllSystems perSystem;
@@ -745,6 +833,14 @@
         rendered = bySystem.${system}.rendered;
         abort-probe = bySystem.${system}.abortProbe;
         nim-fixtures = bySystem.${system}.nimFixtures;
+      }
+      // bySystem.${system}.meterModuleAndroid);
+
+      apps = lib.genAttrs [ "aarch64-darwin" ] (system: {
+        build-ios-meter-module = {
+          type = "app";
+          program = lib.getExe bySystem.${system}.buildIosMeterModule;
+        };
       });
 
       lib = {

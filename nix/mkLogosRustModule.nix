@@ -1,10 +1,16 @@
 # Nix packaging helper `lib.mkLogosRustModule` (stepSDK-plan §3.7, §4.4, §7.1 R6).
+#
+# With a `target` (mobile plan M1.8) it builds the module for a phone instead (nix/mobile.nix): an
+# Android triple gives a derivation, on x86_64 Linux; an iOS triple gives an app that builds the
+# library with the host's Xcode when it runs, on a Mac.
 {
   pkgs,
   toolchain,
   lcnConform,
   logosModuleCheck,
   logosRustLint,
+  # nix/mobile.nix, for this host.
+  mobile,
   glibcFloor ? null,
 }:
 {
@@ -23,6 +29,8 @@
   lintSrcDir ? null,
   allowLintFiles ? [ ],
   runConform ? (descFile != null),
+  # A phone's Rust target triple (`mobile.targets`), or null for this host.
+  target ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -104,4 +112,24 @@ let
     };
   };
 in
-modulePkg
+if target == null then
+  modulePkg
+else
+  # What `logos-module-check` and `lcn-conform` read is a desktop library: a phone's gets
+  # `mobile-audit`, and nothing runs it on the host.
+  assert lib.assertMsg (placement == "direct" && !sharedRuntime)
+    "mkLogosRustModule: a phone has one process, the app's, and no Module Host, so placement is direct (G106, G900)";
+  mobile.module {
+    inherit
+      pname
+      version
+      src
+      libName
+      exportsFile
+      target
+      asyncApiSymbol
+      cargoExtraArgs
+      lintSrcDir
+      allowLintFiles
+      ;
+  }

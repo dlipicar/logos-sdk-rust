@@ -10,4 +10,5 @@ Quick start:
 4. Implement `Provider` (shared) or `ConfinedProvider` (confined) in `src/lib.rs` under
    `#![deny(unsafe_code)]`.
 5. Package with `logos-sdk-rust.lib.mkLogosRustModule` to run `logos-module-check`,
-   `logos-rust-lint`, and `lcn-conform check`.
+   `logos-rust-lint`, and `lcn-conform check`; give it a `target` to build for Android or iOS
+   (MODULE-KIT §8).
