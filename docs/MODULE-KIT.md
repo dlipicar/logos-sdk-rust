@@ -278,7 +278,9 @@ reads your sources. Phone libraries are built with Rust 1.100.0 alone; the MSRV 
   `@rpath/<name>.framework/<name>`), signed by the app: that shape comes with the mobile plan's M2.4.
 
 On both, only your list decides what the library exports: rustc's own list, which would also export a
-dependency's `#[no_mangle]` functions, is left out of the link.
+dependency's `#[no_mangle]` functions, is left out of the link. So an async module renders its lists with
+`--async-api`, which puts its `_MODULE_async_api` symbol in them, and passes `asyncApiSymbol`: the audit
+then requires the library to export it.
 
 ```nix
 packages.x86_64-linux.my-module-android-arm64 = logos-sdk-rust.lib.mkLogosRustModule {

@@ -56,8 +56,9 @@ let
     };
   };
 
-  # A module's `_MODULE_async_api` export is beside its list, as `logos-module-check
-  # --async-api-symbol` takes it.
+  # An async module's `_MODULE_async_api` symbol, which the audit then requires the library to export.
+  # Only the module's list decides what the linker exports, so the list must carry it: logos-sdk-gen
+  # renders it there with `--async-api`.
   allowExport = symbol: lib.optional (symbol != null) "--allow-export=${symbol}";
 
   # The targets this host builds a module for.
