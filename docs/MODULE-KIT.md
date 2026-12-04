@@ -264,7 +264,7 @@ the symbol. `lcn-conform` does not run: nothing loads the library on the host. `
 reads your sources. Phone libraries are built with Rust 1.100.0 alone; the MSRV is not shown for them.
 
 - **Android**, `x86_64-linux-android` and `aarch64-linux-android`, for API 33 and later: a derivation, built
-  on x86_64 Linux with the NDK of logos-sdk-common's `android-sdk`. Pass the `.map` export list. The
+  on x86_64 Linux with logos-sdk-common's NDK, `android-ndk`. Pass the `.map` export list. The
   library is `lib/lib<name>.so`, beside `build.log` (the link line) and `audit.txt`. It is linked with
   `-z defs`, your list as its version script, its file name as its SONAME and 16 KiB pages, which
   Android 15 devices with 16 KiB pages need.

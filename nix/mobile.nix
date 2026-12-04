@@ -1,5 +1,5 @@
-# Phones (mobile plan M1.8): a module built for Android with the NDK of logos-sdk-common's
-# `android-sdk` (DECISIONS I46: API 33, both ABIs), in a derivation, and for iOS by an app that runs
+# Phones (mobile plan M1.8): a module built for Android with logos-sdk-common's NDK, `android-ndk`
+# (DECISIONS I46: API 33, both ABIs), in a derivation, and for iOS by an app that runs
 # the host's Xcode (I47: iOS 15.0; D31, Xcode is not pinned). `mkLogosRustModule` calls these when
 # it is given a `target`. Each library passes logos-sdk-common's audit of a library for a phone,
 # `mobile-audit` (DECISIONS G910), in place of `logos-module-check`, which audits a desktop library.
@@ -7,8 +7,9 @@
   pkgs,
   # The SDK's toolchain; this file adds the `std` of the targets this host builds for.
   rustToolchain,
-  # logos-sdk-common's `android-sdk`, null where it has none (every host but x86_64 Linux).
-  androidSdk,
+  # logos-sdk-common's `android-ndk`, the NDK alone; null where it has none (every host but x86_64
+  # Linux).
+  androidNdk,
   mobileAudit,
   logosRustLint,
 }:
@@ -35,7 +36,8 @@ let
 
   # Android: API 33 (I46), as logos-sdk-common's suites and core's library.
   minApi = "33";
-  ndkLlvm = "${androidSdk}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64";
+  # androidenv's layout: the NDK package keeps the SDK's directory tree.
+  ndkLlvm = "${androidNdk}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64";
   android = {
     x86_64-linux-android.abi = "x86_64";
     aarch64-linux-android.abi = "arm64";
@@ -63,7 +65,7 @@ let
 
   # The targets this host builds a module for.
   targets =
-    lib.optionals (androidSdk != null) (lib.attrNames android)
+    lib.optionals (androidNdk != null) (lib.attrNames android)
     ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin (lib.attrNames ios);
   # [IMPL] The same release, with those targets' `std` from the pinned rust-overlay. Phone libraries are
   # built with it alone: the MSRV is not shown for them.
@@ -232,8 +234,8 @@ in
   module =
     args:
     if android ? ${args.target} then
-      if androidSdk == null then
-        throw "mkLogosRustModule: target ${args.target} needs logos-sdk-common's android-sdk, which x86_64 Linux alone has"
+      if androidNdk == null then
+        throw "mkLogosRustModule: target ${args.target} needs logos-sdk-common's android-ndk, which x86_64 Linux alone has"
       else
         androidModule args
     else if ios ? ${args.target} then
