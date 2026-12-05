@@ -625,7 +625,7 @@
           '';
           meterModule =
             {
-              target,
+              target ? null,
               planted ? false,
             }:
             mkLogosRustModule {
@@ -635,7 +635,14 @@
               moduleName = "meter_module";
               exportsFile =
                 ./tests/goldens/rendered/meter_module/meter_module
-                + (if lib.elem target mobile.androidTargets then ".map" else ".exports");
+                + (
+                  if
+                    lib.elem target mobile.androidTargets || (target == null && pkgs.stdenv.hostPlatform.isLinux)
+                  then
+                    ".map"
+                  else
+                    ".exports"
+                );
               cargoExtraArgs = "-p meter-module";
             };
           androidAbi = {
@@ -649,12 +656,20 @@
               t: lib.nameValuePair "meter-module-android-${androidAbi.${t}}" (meterModule { target = t; })
             ) androidTargets
           );
-          meterModulePlanted = lib.optionalAttrs (androidTargets != [ ]) {
-            meter-module-android-x86_64-planted = meterModule {
-              target = "x86_64-linux-android";
-              planted = true;
+          meterModulePlanted =
+            lib.optionalAttrs (androidTargets != [ ]) {
+              meter-module-android-x86_64-planted = meterModule {
+                target = "x86_64-linux-android";
+                planted = true;
+              };
+            }
+            // {
+              # The helper's host build (no target) of the planted source, on every system: only
+              # `exportsFile` decides what a desktop library exports, so `logos-module-check`'s
+              # exact-export rule passes with a C-FFI dependency under the module (the macOS linker
+              # wrapper in nix/mkLogosRustModule.nix; Linux's `logos-rust-cc`).
+              meter-module-host-planted = meterModule { planted = true; };
             };
-          };
           buildIosMeterModule = pkgs.writeShellApplication {
             name = "build-ios-meter-module";
             text = ''

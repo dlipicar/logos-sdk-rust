@@ -50,7 +50,28 @@ let
     exec ${pkgs.stdenv.cc}/bin/cc "''${args[@]}"
   '';
   linkerFlag = lib.optionalString isLinux "-C linker=${ccWrapper}/bin/logos-rust-cc -C link-arg=-Wl,--version-script=${exportsFile}";
-  darwinExportFlag = lib.optionalString (!isLinux) "-C link-arg=-Wl,-exported_symbols_list,${exportsFile}";
+  # On macOS rustc passes its own export list as `-Wl,-exported_symbols_list` then `-Wl,<dir>/list`,
+  # and ld64 exports the union of its lists, so rustc's would export a C-FFI dependency's
+  # `#[no_mangle]` symbols beside `exportsFile`'s (which `logos-module-check`'s exact-export rule then
+  # refuses). Drop rustc's, as on Linux above and for iOS (nix/mobile.nix): only `exportsFile` decides.
+  # The wrapper matches that two-argument form alone. [IMPL]
+  darwinCcWrapper = pkgs.writeShellScriptBin "logos-rust-cc" ''
+    args=()
+    while [ $# -gt 0 ]; do
+      if [ "$1" = -Wl,-exported_symbols_list ] && [ $# -gt 1 ]; then
+        case "$2" in
+          -Wl,*/list)
+            shift 2
+            continue
+            ;;
+        esac
+      fi
+      args+=("$1")
+      shift
+    done
+    exec ${pkgs.stdenv.cc}/bin/cc "''${args[@]}"
+  '';
+  darwinExportFlag = lib.optionalString (!isLinux) "-C linker=${darwinCcWrapper}/bin/logos-rust-cc -C link-arg=-Wl,-exported_symbols_list,${exportsFile}";
   asyncFlag = lib.optionalString (asyncApiSymbol != null) "--async-api-symbol ${asyncApiSymbol}";
   sharedFlag = lib.optionalString sharedRuntime "--shared-runtime";
   floorFlag = lib.optionalString (glibcFloor != null) "--glibc-floor ${glibcFloor}";

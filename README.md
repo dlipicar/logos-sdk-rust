@@ -60,6 +60,7 @@ Each check is also an attribute, for example `nix build '.#checks.x86_64-linux."
 | `hosted` | the test modules under `logosd` |
 | `meter-module-android-x86_64`, `meter-module-android-arm64` | `meter_module` built for Android by `mkLogosRustModule`, and its audit (x86_64 Linux only) |
 | `meter-module-android-x86_64-planted` | the same with a `#[no_mangle]` function planted in the SDK crate, which it must not export |
+| `meter-module-host-planted` | `meter_module` built for this host by `mkLogosRustModule` with that planted function, and `logos-module-check`'s exact exports (Linux and macOS) |
 
 Those with a `*` run on Rust 1.100.0 and on 1.85.0. The inputs are `logos-sdk-common`,
 `logos-sdk-nim` (the Nim modules of the hosted run) and `logosd-nim` (the daemon), from GitHub's

@@ -247,6 +247,11 @@ Every ABI entry, trampoline, lane worker, executor task, publisher, and service 
 
 Use `logos-sdk-rust.lib.mkLogosRustModule` in your module flake:
 - Links Linux `cdylib`s with `-Wl,-z,defs`.
+- Lets your export list alone decide what the library exports: pass the `.map` list on Linux and the
+  `.exports` list on macOS. rustc's own list, which would also export a dependency's `#[no_mangle]`
+  functions (a C-FFI crate's entry points), is left out of the link on both, so the exact-export rule
+  below holds with such a dependency. The check `meter-module-host-planted` builds `meter_module` with
+  one planted in the SDK crate.
 - Runs `logos-module-check` (§4.4: no `libstdc++.so.6` unless `--shared-runtime --placement process`,
   exact exports, zero `STB_GNU_UNIQUE`, glibc floor, versioned undefineds, no `STATIC_TLS`/
   `TEXTREL`, `/nix/store` `RUNPATH`, non-executable `GNU_STACK`).
