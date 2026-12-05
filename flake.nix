@@ -610,7 +610,8 @@
           #
           # The planted builds add a `#[no_mangle]` function to the SDK crate, as a dependency's C entry
           # point would be (rln's `ffi_*`), and must still export the module's list alone: rustc's own
-          # list stays out of the link. A check on Android, a step of the app on iOS.
+          # list stays out of the link. A check on Android, a step of the app on iOS, and a check of the
+          # host build on every system (`meter-module-host-planted`).
           plantedSrc = pkgs.runCommand "logos-sdk-rust-planted-src" { } ''
             cp -r ${src} $out
             chmod -R u+w $out
